@@ -4,18 +4,20 @@
   <img src="./assets/icon-180.png" width="88" alt="dsh-grok-buddy 图标">
 </p>
 
-<h3 align="center">把 Grok Bot 本人那张脸，装进 DeepSeek Harness 的会话列表</h3>
+<h3 align="center">把 Grok Bot 那张脸，装进 DeepSeek Harness 的侧栏</h3>
 
 <p align="center">
-  每个会话在侧栏那一行，原来的彩色小圆点换成一只会呼吸的 GrokBot 头像。<br>
-  它在思考、在跑工具、在等你点确认、失败了、还是刚干完 —— <b>看脸就知道</b>。
+  每个会话原来的状态圆点，变成一只会呼吸的 GrokBot 头像。<br>
+  <b>空闲、处理中、等待确认、出错停止、思考、完成</b> —— 六种动作，看脸就知道。<br>
+  颜色标记项目，动作标记状态；侧栏还能按「最近活跃」自动收拢。
 </p>
 
 <p align="center">
-  <a href="https://github.com/topics/dsh-plugin"><img src="https://img.shields.io/badge/DeepSeek%20Harness-plugin-4f7cff" alt="DSH plugin"></a>
+  <a href="https://www.npmjs.com/package/dsh-grok-buddy"><img src="https://img.shields.io/npm/v/dsh-grok-buddy" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/dsh-grok-buddy"><img src="https://img.shields.io/npm/dm/dsh-grok-buddy" alt="npm downloads"></a>
   <a href="https://github.com/devzer0o0/dsh-grok-buddy/releases"><img src="https://img.shields.io/github/v/release/devzer0o0/dsh-grok-buddy" alt="release"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-BSD--3--Clause-blue" alt="license"></a>
-  <img src="https://img.shields.io/badge/Node-%E2%89%A522-informational" alt="Node >= 22">
+  <img src="https://img.shields.io/badge/DSH-%E2%89%A50.2.1--rc.5-4f7cff" alt="DSH >= 0.2.1-rc.5">
 </p>
 
 <p align="center">
@@ -24,64 +26,442 @@
 
 <p align="center"><sub>左边是 DSH 默认的彩色小圆点，右边是装上之后。位置、行高、槽位宽度都没变，只是圆点换成了一张脸。</sub></p>
 
----
+## 30 秒上手
 
-## 这是什么
+```bash
+# 桌面端
+dsh plugin --profile desktop add dsh-grok-buddy
 
-一句话：**DSH 侧栏里每个会话的状态，由 Grok Bot 那张脸来演。**
+# dsh web
+dsh plugin --profile web add dsh-grok-buddy
+```
 
-它没有另画一套图标，也不是随便找个 emoji 顶上去 —— 用的是 Grok Bot 自己的头像和表情：
-一颗圆滚滚的 blob，两只眼睛贴在球面上，转头时会跟着透视变形、转到背面会消失；
-表情切换是带弹簧的形变，平时还会随机眨眼。
+装完**重启宿主**（不是只刷新页面），侧栏里的会话行就会变成 GrokBot。要求 DeepSeek Harness ≥ 0.2.1-rc.5、Node ≥ 22。
+
+- 不改 DSH 源码，不需要 fork，不写你的会话与消息
+- 零运行时依赖；卸载后节点、监听、定时器、样式和全局对象全部清掉
+- 桌面端与 dsh web 都支持，走宿主同一条 `webserver/index-inject` 注入路径
+- 同时开着好几个项目、经常分不清哪个会话在等你点确认、又不想在侧栏里多装一层 UI —— 这个插件就是干这个的
+
+## 你会得到什么
+
+| | 功能 | 一句话 |
+| --- | --- | --- |
+| 🎭 | **六态头像** | 侧栏每一行的状态点，变成会动的 GrokBot：空闲眨眼转头、处理中甩头带尾迹、等待时横线眼呼吸、出错停止是感叹号、思考是三点脉动、完成是轨道庆祝 |
+| 🎨 | **项目身份色** | 8 个官方墨色 + 8 个扩充色；同一项目从头到尾一个色，颜色不随状态变 |
+| 🗂️ | **侧栏视图** `0.3.0` | 只看进行中 / 每个项目留最近一条 / 全局最近 N 条，标题栏一个按钮切换 |
+| 📌 | **自动整理** `0.3.0` | 新会话开始活动，所在项目自动置顶；新建文件夹自动分配未使用的颜色 |
 
 <p align="center">
   <img src="./docs/states.png" width="820" alt="六种运行状态：空闲 / 正在处理 / 正在等待 / 已阻止 / 思考 / 完成">
 </p>
 
-它真的会动 —— 下面这张是从产品渲染器逐帧抓下来的（不是示意图）：
+## 六态：看脸就知道
+
+| 状态 | 头像在做什么 | 什么时候出现 |
+| --- | --- | --- |
+| **idle** 空闲 | 圆头像 + 竖眼；偶尔转头、眨眼 | 没有在途任务；完成展示结束或已被查看 |
+| **working** 处理中 | 完整球面转身，带渐变开放尾迹 | 当前任务还有未结束的工具调用 |
+| **waiting** 等待 | 压扁上翘的横线眼，低活动呼吸 | 有未解决的审批、提问或计划评审 |
+| **blocked** 已阻止 | 头像退场，静止的感叹号 | 当前任务被权威终态确认因错误停止 |
+| **thinking** 思考 | 头像退场，三颗圆点依次脉动 | 模型在请求 / 推理 / 生成，且没有更高优先级事实 |
+| **done** 完成 | 转头 + 翻滚 + 轨道，持续庆祝 | 当前轮有明确成功终态，且尚未被查看消费 |
 
 <p align="center">
   <img src="./docs/effect.gif" width="560" alt="六态实时动画：空闲眨眼转头、working 甩头带拖尾、waiting 横线眼呼吸、blocked 感叹号静止、thinking 三点脉动、done 轨道环绕">
 </p>
 
-## 目录
+**颜色不是状态。** 六个状态共用同一个项目墨色，变的只有动作 —— 和 Grok Bot 官方演示一致：颜色回答「这是哪只 Bot」，动作回答「它在干嘛」。
 
-- [这是什么](#这是什么)
-- [为什么是这张脸](#为什么是这张脸)
-- [三层分开：状态 / 动作 / 表情](#三层分开状态--动作--表情)
-- [六态判定（唯一语义）](#六态判定唯一语义)
-- [颜色是身份，动作是状态](#颜色是身份动作是状态)
-- [界面适配：不是只有侧栏那一种行](#界面适配不是只有侧栏那一种行)
-- [安装](#安装)
-- [刷新、重启与验收](#刷新重启与验收三件事不一样)
-- [诊断（默认关闭）](#诊断默认关闭)
-- [工作原理](#工作原理)
-- [开发](#开发)
-- [未完成与已知边界](#未完成与已知边界)
-- [致谢与许可](#致谢与许可)
+四条验收硬要求：**blocked 必须是感叹号**、**thinking 必须是三点脉动**、**done 必须有立体渐变尾迹与翻滚**、**working 必须有完整转身与重复出现的渐变开放尾迹**。
+
+> 判定顺序、blocked 的「任务级错误停止」定义、waiting 的两类真实来源、完成展示的「查看 / 消费」规则，一条都没删，都在下面的[技术细节](#技术细节)里。
+
+## 侧栏视图：只留你现在关心的 `0.3.0`
+
+「工作区」标题栏、搜索图标左边多了一个**脉冲按钮**：
+
+- **左键**：按当前显示方式过滤；再点一次摘掉过滤，恢复宿主原来的列表、搜索与筛选
+- **右键**：选显示方式，调「最近 N 个」的 N（1–50，默认 5）
+
+| 模式 | 侧栏留下什么 |
+| --- | --- |
+| **进行中**（默认） | 只留有活跃会话的项目与会话；空分组、「展开其余 N 个会话」按钮、「未分组」标题行都收起来 |
+| **最近活跃的项目与会话** | 每个项目文件夹只留它自己最近的那一条（含已不活跃的），未分组会话按最近 N 个显示 |
+| **最近活跃的会话** | 只留全局最近 N 条会话，项目文件夹整行隐藏 |
+
+- 三种模式都**复用头像已经算好的活跃判定**，不另写一套优先级
+- 折叠文件夹里的活跃会话会被临时展开，让它们看得见；关闭过滤时折回，用户亲手点过的文件夹不接管
+- 最近列表按 `updatedAt` 降序；空白会话、子会话、**宿主已归档的会话**都不占名额
+- 数据取不到时**不会清空侧栏**：返回 `available:false`，自动退回「进行中」
+- 选择与 N 持久化在 `$DSH_HOME/dsh-grok-buddy/settings.json`，重启和升级都不丢
+
+<details>
+<summary>实现细节：视图模式如何判定活跃、归属与降级</summary>
+
+**工作区显示方式**：侧栏「工作区」标题栏搜索图标左侧新增一个活动脉冲图标按钮。
+**左键**按当前显示方式过滤，再点一次摘掉插件自己的 `data-dsgb-mode` 和行标记，
+恢复宿主原来的列表、搜索与筛选状态；**右键**弹出菜单选显示方式，并调整「最近 N 个」的 N。
+
+三种显示方式：
+
+| 模式 | 值 | 显示什么 |
+| --- | --- | --- |
+| 显示进行中的项目与会话 | `active` | 默认。只留活跃会话行，隐藏没有活跃会话的分组；「展开其余 N 个会话」按钮与「未分组」标题行也不出现 |
+| 显示最近活跃的项目与会话 | `recent-with-projects` | 每个项目文件夹只留它自己最近的那个会话（含已不活跃的），未分组会话按最近 N 个照常显示 |
+| 显示最近活跃的会话 | `recent-sessions` | 只留全局最近 N 个会话行，项目文件夹整行隐藏 |
+
+- **N 可调**：菜单里的数字输入框，范围 1–50，默认 5；越界值夹到边界，非数字退回 5。
+- **持久化**：写在 `$DSH_HOME/dsh-grok-buddy/settings.json` 的 `workspaceDisplayMode`
+  与 `workspaceRecentLimit`，重启与客户端升级都不丢；缺字段或非法值退回
+  `active` + 5，与宿主半侧同一套规则。
+- **最近列表来源**：新增 **GET /dsh-grok-buddy/recent.json**，按 `updatedAt` 降序返回
+  `{ok, available, source, limit, sessions:[{id, updatedAt, running}], latest, ungrouped}`。
+  `latest` 是 `workspaceId → 该文件夹最近的那个会话 id`，`ungrouped` 是不属于任何
+  文件夹的最近 N 个会话 id —— 「显示最近活跃的项目与会话」靠这两个字段做到
+  「每个文件夹各留一条 + 未分组照常显示」，而不是全局最近 N 条（那会让大部分
+  文件夹一条不剩）。成员表读不到时两字段为空，页面退回全局最近 N 条语义。数据源依次尝试
+  `sessionController.list()` → `sessionQuery.listSessions()`（用 `header.createdAt`
+  兜底排序）→ `workspaceRegistry.snapshot()`；`blank` 会话与 `origin==='subagent'`
+  的子会话**以及宿主标记为已归档的会话**（`workspaceRegistry.archivedSessionIds`）
+  都不计入 N —— 宿主的 `sessionVisible()` 默认把归档会话整条隐藏，它们占掉名额
+  就会让「最近 5 条」只显示 4 条；拿不到归档名册时不做归档过滤。
+  **一个来源都拿不到时返回 200 + `available:false`**，页面据此
+  退回「只显示进行中」，绝不把侧栏清空。
+- **降级**：`recent` 模式但最近列表还没加载或不可用时，实际生效退回 `active`
+  （选择本身保留，数据恢复后自动按所选模式显示）。
+- **未分组会话**：宿主按 watermark（默认 5）把超出部分的会话折进「展开其余 N 个会话」
+  按钮里，未分组会话几乎总在其中。插件在筛选期间自动点开**本模式下确实有命中会话**
+  的分组，关闭筛选时再折回；用户亲手点过的按钮本轮不再接管。
+  **`active` 模式下这两处噪音不显示**：折叠按钮（`data-row-key^="overflow:"`）与
+  「未分组」标题行（`data-row-key="workspace:"`，空 id）都由 CSS 隐藏。藏的是标题行
+  本身而不是它的 `groupSection` —— 未分组会话就挂在那个 section 里，藏容器会连带吞掉
+  它们；那批会话的显隐仍由 `data-dsgb-active-empty` 看着。折叠按钮虽然不可见，
+  「先把有活跃会话的分组点开」这一步照旧执行，否则里面的会话根本不在 DOM 里，
+  活跃判定与展示都会落空；点开后 `hiddenCount` 归零，按钮本身也就不再渲染。
+
+按钮在移动端（触摸设备与窄视口）同样可用：视觉尺寸不变，命中区用伪元素向外扩，
+触摸设备与 `width<=480px` 下按钮放大到标题栏满高（36px）、图标同步放大到 18px，
+并补 `:active` 按下反馈（触摸没有 hover，否则点了像没反应）。`hover` 样式只在
+`(hover:hover)` 下生效，触摸设备不会留下粘滞高亮。搜索框展开时按钮仍然让位隐藏。
+
+活跃判定**复用头像已经算好的 `isActive`**（来自 [src/widget/activity.js](src/widget/activity.js)：
+thinking / working / waiting / blocked、选中行、以及尚未消费的完成），不另写一套优先级。
+blocked 的「已读」与头像同源：打开看过再切走后，这一轮提醒退回 idle，也不再算活跃。
+
+判定来源有两条，结果同源：
+
+- **已渲染的会话行** —— 直接读头像写的 `data-dsgb-tone`（active / dormant）。
+- **折叠文件夹里的会话** —— 宿主对折叠分区**根本不渲染**子行，所以这里不看 DOM：
+  读 `GET /dsh-grok-buddy/workspaces.json` 的 `members`（宿主 `workspaceRegistry`
+  的 `workspace.sessionIds` 投影，是「会话属于哪个文件夹」的权威来源），再把
+  `members` 里的每个会话交给 widget 的 `__dshGrokBuddy.activity(sessionIds)`。
+  该接口走的是与头像**完全相同**的一条链路（`semanticOf` → `displayOf` → `isActive`），
+  共用同一份完成生命周期记录，所以折叠状态下的完成、消费与失活阈值与展开时一致。
+  判定结果每个节拍重算，状态一变（开始跑、进入等待、完成、被消费）分组显隐随之更新。
+
+为了让折叠文件夹里的活跃会话**看得见**，`active` 模式开启期间会调用宿主项目行自己的
+`onToggle` 把「有活跃会话却折叠着」的文件夹临时展开，关闭筛选时再折回原来的
+展开状态：插件只展开它判定必要的那几个，用户亲手点过展开/折叠的文件夹一律不接管
+（展开失败时按 1.2s 退避、最多 4 次，绝不每帧硬点）。未分组分组（`data-row-key="workspace:"`，
+id 为空串）在宿主里同样是可折叠的项目行，判定与临时展开/折回一视同仁。
+
+「归属未知」与「确定为空」严格分开：列表还没拿到 `members`、某条目没给出
+`sessionIds`、或未分组集合算不出来时，该分组**保持可见** —— 宁可多显示，也不能因为
+读不到归属就把折叠文件夹全判成空。只有成员表明确说「这些会话都不活跃」才隐藏。
+
+`recent` 模式同样会临时展开「有最近会话却折叠着」的文件夹，判定换成
+「这个文件夹的成员里有没有最近 N 个会话之一」，其余规则（用户亲手切换不接管、
+退避重试、关闭时折回）与 `active` 模式一致。
+
+该开关不修改宿主的数据层筛选、搜索或归档状态，也不写入任何持久化的展开设置。
+
+</details>
+
+## 项目自动整理 `0.3.0`
+
+**最近活跃的项目自动置顶**（默认开启）：新会话**开始活动**时，把它所在的文件夹移到第一位。
+
+- a1 开新会话并开始执行 → a1 到第一位
+- a2 也开新会话 → a2 到第一位，a1 退到第二
+- 此时 a1 的会话**继续跑**（下一轮、工具调用、等待审批）→ 不动
+- 只有 a1 **又开了一个新会话**，a1 才回到第一位
+
+判据是「本插件第一次见到这个 sessionId 的 `turn/start`」，不是 `turn === 1`；恢复会话继续对话不算新会话，子会话不参与。排序走宿主自己的 `workspaceRegistry.insertBefore()`，侧栏自动重排，插件前端不碰 DOM。
+
+**新建文件夹自动配色**（默认关闭）：项目行 ⋯ → 颜色 → 调色板底部的「新建文件夹自动配色（全局）」。打开后，**之后新建的** Workspace 会从 16 色里随机拿一个**没有被任何项目显式使用**的颜色；16 色占满后退回随机 hex，仍避开已用集合。已有文件夹一律不重算、不改色。
+
+<details>
+<summary>实现细节：置顶判据、归属兜底与自动配色的服务端守卫</summary>
+
+**自动置顶**：项目行 ⋯ 菜单 →「颜色」→ 调色板底部的「最近活动的项目自动置顶（全局）」，
+默认开启。规则是「**新会话开始活动**时把它所在的文件夹移到第一位」，不是「谁在跑谁就在前」：
+
+- a1 里开一个新会话并开始执行 → a1 移到第一位；
+- 之后 a2 也开新会话开始执行 → a2 移到第一位，a1 退到第二；
+- 此时 a1 那个会话**继续跑**（下一轮、工具调用、等待审批）→ 不动，a2 仍在第一位；
+- 只有 a1 **又开了一个新会话**并开始执行，a1 才会再回到第一位。
+
+判据是「本插件第一次见到这个 sessionId 的 `turn/start`」，**不是** `turn === 1`：
+宿主恢复会话时轮次号从历史继续递增，用轮次号会把「恢复后继续对话」误判成新会话。
+子会话（`header.origin === 'subagent'`）不参与，它们跟着父会话跑，置顶父项目就够了。
+
+- **排序走宿主自己的接口**：服务端 [lib/promote.js](lib/promote.js) 调
+  `workspaceRegistry.insertBefore(id, firstId)`。宿主 `WorkspaceFeed` 监听
+  `domain/changed`，`workspaceIds` 一变就 `publish({type:'order'})`，侧栏自己重排；
+  插件前端**不碰 DOM 顺序**，也不写任何持久化的排序设置。
+- **归属来源**：先按 `workspaceRegistry.list()` 里各条目的 `sessionIds` 找会话属于哪个
+  文件夹；会话刚创建、还没 attach 时用 `header.cwd` 走 `resolveByPath` 兜底，
+  仍找不到就按 400ms 退避重试 4 次，最后只记一条 warn，不抛错。
+- **不打断会话**：这个模块挂在 `session/event` 上，所有异常都在内部吞掉并降级成日志，
+  绝不把错误带进会话提交路径；并发触发时串行执行，顺序确定。
+- 只有一个文件夹、或目标已经在第一位时不调用 `insertBefore`，不产生无意义的写入。
+- 开关持久化在 `$DSH_HOME/dsh-grok-buddy/settings.json` 的
+  `autoPromoteActiveWorkspace`（缺字段按开启算），与自动配色共用同一个设置文件。
+
+**自动配色**：项目行 ⋯ 菜单 →「颜色」→ 调色板底部的「新建文件夹自动配色（全局）」。
+打开后，**之后新建的** Workspace 文件夹会由宿主半侧从调色板 16 色中随机挑一个
+**没有被任何项目显式使用**的颜色；16 色全被占用时退回随机 hex，并且仍然避开已用集合。
+已有文件夹一律不重算、不改色，已经重复的手动配色也不会被插件修改。开关关闭后，
+新建文件夹恢复 DSH 原来的行为，已自动分配的颜色保留。
+
+- **全量来源**：新增 **GET /dsh-grok-buddy/workspaces.json**。宿主权威来源是
+  `ctx.workspaceRegistry.list()`（按 `workspaceIds` 顺序返回 `WorkspaceEntity`，
+  实体字段为 `id`），并兼容 `workspaces` / `workspace` / `workspaceController` /
+  `workspaceService` 的 `list()` / `snapshot()` / `getSnapshot()` / `items` /
+  `workspaces`。服务不存在或形状不认识时返回 501，页面显示缺失契约并
+  **拒绝自动配色**；不使用 DOM 已渲染行、虚拟列表或 600ms 稳定窗口猜「新建」。
+- **基线**：点击开启时**重新请求一次** `workspaces.json`，用当下的全量列表
+  一次性写入 `knownWorkspaces` + `baselineComplete`；只有基线完成之后出现的
+  ID 才会进入自动分配。列表 `phase` 未 ready 或 `state=loading` 时返回 503，
+  绝不当空列表。
+- **服务端守卫**：已有显式颜色的重复请求成功返回原色；属于 `knownWorkspaces`
+  或 `autoAssignedWorkspaces`、但当前没有颜色的请求返回成功跳过，不落色；
+  `baselineComplete` 未建立时直接拒绝。因此用户重置成默认色、旧请求、
+  另一窗口迟到请求都不能把旧文件夹重新自动染色。
+- 多个新建文件夹同时出现时，服务端在同一个同步段里「读已用集合 → 选色 → 写盘」，
+  第二个请求会看到第一个的结果，因此不会撞色。
+- 颜色写盘失败会回滚内存并返回错误；颜色已写入、但 known/assigned 记录写失败时
+  返回可重试错误，页面重试后走「已有颜色」分支补记，不会改其它项目的颜色。
+- 设置持久化在 `$DSH_HOME/dsh-grok-buddy/settings.json`（默认
+  `~/.dsh/dsh-grok-buddy/settings.json`），与 colors.json 一样是原子写；
+  文件损坏或字段非法时退回「关闭/未建立基线」，不阻塞页面。
+
+</details>
+
+## 颜色是身份，动作是状态
+
+官方那个 lifecycle 演示里，Idle / Working / Waiting / Blocked / Thinking / Done
+**六个标签共用同一个 `--gb-ink`** —— 切状态时头像颜色一个像素都不变，变的全是动作。
+颜色回答的是「这是哪只 Bot」，不是「它在干嘛」。
+
+* **颜色 = 项目**（DSH Workspace）。一个项目一个色，与状态无关
+* **动作 = 这一刻在干嘛**
+
+### 颜色
+
+8 个官方身份墨色，取自 x.ai 站点包里 Grok Bot 头像的 ink 值，一字不改：
+
+| 名字 | 墨色 | 原型 |
+| --- | --- | --- |
+| 蓝 | `#1084FE` | blob（主角） |
+| 紫 | `#9159FE` | hex |
+| 橙 | `#FF9800` | cloud |
+| 粉 | `#FF309B` | wedge |
+| 橙红 | `#FF6700` | pebble |
+| 赭 | `#97683D` | teardrop |
+| 青 | `#00BCA6` | squircle |
+| 红 | `#FF263C` | tablet |
+
+调色板另有 8 个**扩充色**，命名与官方色同一套规则（英文小写 id、中文名单/双字、`#rrggbb`），
+只进调色板、不参与默认色的哈希发牌：
+
+| 名字 | 墨色 |
+| --- | --- |
+| 绿 | `#22B573` |
+| 墨绿 | `#0F7A4D` |
+| 黄 | `#F2B51C` |
+| 天蓝 | `#00A9E0` |
+| 靛 | `#5B5BD6` |
+| 品红 | `#C026D3` |
+| 橄榄 | `#7A8F2A` |
+| 灰 | `#6F7787` |
+
+* **Buddy** 没设过颜色 → workspaceId 哈希到 8 色之一（FNV-1a,稳定、跨机器一致）
+* 设过颜色 → Buddy 用你选的那个
+* 对比度不够时**只调明度、不动色相**
+
+⚠️ 哈希默认色只属于 **Buddy**（和它的灰色规则）。项目的**文件夹图标**不走这套：
+没设过颜色时文件夹保持 **DSH 原生颜色**，插件不标记、不写变量。见下面「文件夹」一节。
+
+**什么时候是灰的**（[src/widget/activity.js](src/widget/activity.js)）：
+
+| 情况 | 颜色 |
+| --- | --- |
+| 被选中 | 当前项目的颜色（永远，空闲也一样） |
+| working / waiting / blocked / thinking | 项目色 |
+| done 且活跃、未被消费 | 项目色 |
+| done 已被消费、或展示失活 | **灰** |
+| idle | **灰** |
+
+「点开看过」按**完成身份**记：选中期间显示项目色，切走之后才变灰。
+
+眼睛仍然填状态位背后的实际底色（官方 `.eye{fill:var(--bg)}`），
+亮色 / 暗色 / 自定义侧栏色都对得上。
+
+<p align="center">
+  <img src="./docs/project-colors-light.png" width="820" alt="亮色主题：同一项目跑完整个生命周期颜色不变；四个项目默认色一眼可分">
+</p>
+<p align="center">
+  <img src="./docs/project-colors-dark.png" width="820" alt="深色主题：同一项目跑完整个生命周期颜色不变；四个项目默认色一眼可分">
+</p>
+
+**在哪改**：项目行右侧的「⋯」菜单里，和「重命名 / 删除工作区」并列，多一项「颜色」。
+点开是调色板：16 个色块（8 个官方色 + 8 个扩充色）+ 自定义 hex 输入 + 「恢复默认」。
+
+<p align="center">
+  <img src="./docs/project-palette-light.png" width="620" alt="项目行的 ⋯ 菜单 → 颜色 → 调色板（亮色）">
+</p>
+
+未设置颜色时调色板**不假装已选**：没有任何色块被标成当前色，自定义输入框留空并提示
+「未设置（自定义 hex）」—— 只是打开调色板不会写入任何配置。设置过颜色后，对应的色块
+与自定义值才显示为当前选择。「恢复默认」的说明是**「文件夹跟随 DSH，Buddy 使用默认
+项目色。」**，不再把文件夹的默认颜色写成一个固定色值。
+
+改完**立刻**生效：该项目下所有已挂载的头像**和项目行左侧的原生文件夹图标**当场换色，
+不用等轮询、不用刷新。写入失败时头像与文件夹一起回滚并给出可观察提示；
+连续写入与轮询不会出现「旧响应覆盖新选择」。
+
+### 文件夹：默认就是 DSH 原生色
+
+项目行最前面那个 DSH 原生文件夹图标（展开/收起两种造型）只在**用户为该项目显式选过
+颜色**之后才跟着项目色走：
+
+| 状态 | 文件夹 | Buddy |
+| --- | --- | --- |
+| 从没选过颜色 | **DSH 原生色**（普通态宿主灰、含当前会话时宿主选中色、随明暗主题） | 哈希默认项目色 |
+| 选过预设色 / 自定义 hex | 所选项目色，与彩色 Buddy 主体同色 | 所选项目色 |
+| 点了「恢复默认」 | 立刻回到 DSH 原生色，刷新后仍是 | 回到哈希默认项目色 |
+
+<p align="center">
+  <img src="./docs/folder-ink-light.png" width="400" alt="浅色主题：显式选色的项目文件夹与彩色 Buddy 同为项目身份色；未设置的项目保持 DSH 原生灰">
+  <img src="./docs/folder-ink-dark.png" width="400" alt="深色主题：显式选色的项目文件夹与彩色 Buddy 同为项目身份色；未设置的项目保持 DSH 原生灰">
+</p>
+
+「原生色」不是一个固定色值，而是**宿主实时决定**的：普通态、含当前会话时的选中色
+（`folderActive`）、明暗主题、以及宿主以后任何样式变化。恢复方式是**撤销插件的颜色
+覆盖**（摘掉 `data-dsgb-workspace-folder` 与 `--dsgb-workspace-ink`），让宿主 CSS
+重新生效 —— 不硬编码灰色或蓝色，不把 `computedStyle` 读一次写回，也不用
+`color: inherit/initial` 冒充恢复，更不删宿主的 `folderActive` 等状态类。
+
+有显式颜色时与 Buddy 共用同一个取色入口（`inkOfProject`：同项目、同主题、同背景、
+同一套对比度规则）。判断依据是**有没有有效的显式配置**，不是颜色值是否等于哈希默认色：
+用户选的色即使恰好等于 `defaultInk(workspaceId)`，也仍然算「已设置」，文件夹照常着色。
+未分组项目沿用 `storeKey()` 的 `__ungrouped__` 规则。
+
+折叠的、空的、没有活跃会话的项目同样处理（不依赖会话记录）。Buddy 的灰色规则
+（空闲、失活、完成消费后）只作用于头像，不影响文件夹。图标本身仍是 DSH 的原生
+SVG（尺寸、占位、viewBox、描边、开合造型全部原样），只是它的 `currentColor` 指到
+项目墨色上；项目标题、箭头、菜单不会被一起染色，也不新增任何圆点或角标。
+
+**持久化**：写在 `$DSH_HOME/dsh-grok-buddy/colors.json`（默认 `~/.dsh/dsh-grok-buddy/colors.json`），
+按 workspaceId 存，顺手记一份目录路径作可读备份。
+
+```json
+{ "version": 1, "projects": { "proj-alpha": "#9159fe" },
+  "paths": { "proj-alpha": "/Users/space/IdeaProjects/demo" } }
+```
+
+不用 localStorage —— 桌面端和 dsh web 的来源会变，重启就丢。写盘是「写 tmp 再 rename」
+的原子写；文件损坏、字段缺失、非法颜色一律不崩，Buddy 退回哈希默认色、
+文件夹退回 DSH 原生色，并打一条 warn。
 
 ## 为什么是这张脸
 
-Grok Bot 的设计文章把这件事讲得很清楚：他们要解决的不是「怎么再塞一个进度指示器」，
-而是「怎么让头像本身承担状态」。
+Grok Bot 的设计文章把这件事讲得很清楚：他们要解决的不是「怎么再塞一个进度指示器」，而是「怎么让头像本身承担状态」。
 
 > We could have represented each state with a separate indicator, but that would
 > have added another layer of UI for the user to interpret. Instead, we explored
 > how much of the lifecycle the avatar itself could carry.
 
-所以这里也照做：**不新增任何 UI 元素**，只把侧栏原本那个彩色小圆点换成一个会呼吸的头像。
-会话行高保持 32px，头像画布从 20px 适度放大到 **24px**（边长增加 20%）。
-画布包含彩带的安全边距，因此头像本体从约 **13.3px 增至 16px**，不是把彩带裁掉来放大脸。
-前导位同步扩展；有定时任务时钟时按「24px 头像 + 2px 间隔 + 16px 时钟」并排，标题顺延。
+所以这里也照做：**不新增任何 UI 元素**，只把侧栏原本那个彩色小圆点换成一个会呼吸的头像。位置、行高、槽位都留在原来的地方，变的是这一格里的内容。
 
 <p align="center">
   <img src="./docs/size-compare.png" width="820" alt="同一渲染器 20px 与 24px 对照：本体、眼睛和彩带等比放大，行高不变">
 </p>
 
+<details>
+<summary>尺寸与槽位：24px 是怎么来的</summary>
+
+会话行高保持 32px，头像画布从 20px 适度放大到 **24px**（边长增加 20%）。
+画布包含彩带的安全边距，因此头像本体从约 **13.3px 增至 16px**，不是把彩带裁掉来放大脸。
+前导位同步扩展；有定时任务时钟时按「24px 头像 + 2px 间隔 + 16px 时钟」并排，标题顺延。
+
 24px 下思考单点约 4.5–5.4 CSS px；彩带保留官网小尺寸加粗与前后遮挡。
 原生项目文件夹仍是 16px，不受会话头像尺寸调整影响。
 
-## 三层分开：状态 / 动作 / 表情
+</details>
+
+## 安装
+
+### 从 npm 安装（推荐）
+
+```bash
+dsh plugin --profile desktop add dsh-grok-buddy   # 桌面端
+dsh plugin --profile web add dsh-grok-buddy       # dsh web
+```
+
+装完确认三件事：
+
+1. `node_modules/dsh-grok-buddy` 里有 `lib/index.js` 与 `lib/widget.js`
+2. profile 的 `package.json` 里 `dsh.profile.bundles` 含 `dsh-grok-buddy`
+3. **重启宿主** —— 只刷新页面不会加载宿主侧改动
+
+### 更新与卸载
+
+```bash
+dsh plugin --profile <PROFILE> add dsh-grok-buddy@latest   # 更新
+dsh plugin --profile <PROFILE> remove dsh-grok-buddy       # 卸载
+```
+
+更新后重启宿主。卸载后重启，侧栏恢复成 DSH 原来的圆点，插件写的设置文件可以一并删掉。
+
+### 从源码安装
+
+```bash
+npm run build
+dsh plugin --profile <PROFILE> add github:devzer0o0/dsh-grok-buddy
+```
+
+`github:` 装的是仓库当前状态，不跟随已发布版本；装之前先构建，否则没有 `lib/`。
+
+## 常见问题
+
+**会改我的会话或消息吗？**
+不会。插件只订阅宿主的只读事件、读会话状态，不写会话、不改模型请求、不上传内容。它唯一写的东西是自己的 `settings.json` 与颜色记录。
+
+**会拖慢侧栏吗？**
+动画按 DOM 槽位挂载，节点离开 DOM 就停；`prefers-reduced-motion` 下不跑任何持续动画，直接画一帧静态姿态。判定每个节拍重算，不做轮询风暴。
+
+**桌面端和 dsh web 都能用吗？**
+都能。走宿主同一条 `webserver/index-inject` 注入路径，桌面端与 web 共用一套 widget。
+
+**装完没反应？**
+先确认插件文件在、`dsh.profile.bundles` 声明在，再**重启宿主**。只刷新页面只会更新页面脚本，宿主侧模块不会重载。
+
+**设置会丢吗？**
+颜色、显示方式、N、自动整理开关都在 `$DSH_HOME/dsh-grok-buddy/settings.json`，重启与升级不丢；文件损坏或字段非法时退回默认值，不崩。
+
+**和别的侧栏插件冲突吗？**
+前导位是共享的：非 idle 时宿主会画自己的状态点，本插件把它藏掉，状态完全由头像表达。不依赖 React Fiber、私有组件树或未公开的 DOM 结构。
+
+**搜索结果行、悬停卡片也会变吗？**
+不会，这是宿主当前的契约限制：搜索结果行没有稳定的会话身份（不写 `data-row-key`），悬停卡片只把 `sessionId` 作为 React 参数传进插槽，都不进 DOM。侧栏会话行正常显示头像；缺稳定身份时插件宁可不上头像，也不按标题或顺序猜。宿主开放 leading 槽位或补上 `data-row-key` 后即可支持。
+
+## 技术细节
+
+<details>
+<summary>三层分开：状态 / 动作 / 表情</summary>
 
 这是本插件最容易被误解的地方，先讲清楚：
 
@@ -100,7 +480,10 @@ Grok Bot 的设计文章把这件事讲得很清楚：他们要解决的不是�
   waking / searching / curious / proud 只是 idle 的表情素材参考，不参与会话状态判定。
 * 事实与标志位（selected / seen / consumed / stale）也不是状态。
 
-## 六态判定（唯一语义）
+</details>
+
+<details>
+<summary>六态判定：完整语义、判定顺序与两个阈值</summary>
 
 实现在 [src/decision.js](src/decision.js)，宿主与页面**共用这一份**，没有第二套优先级。
 
@@ -245,268 +628,10 @@ Grok Bot 的设计文章把这件事讲得很清楚：他们要解决的不是�
 
 两者**都不是**官网规定，也不是用户指定的时长；它们只在这里定义一次，别处不许重写。
 
-## 颜色是身份，动作是状态
+</details>
 
-官方那个 lifecycle 演示里，Idle / Working / Waiting / Blocked / Thinking / Done
-**六个标签共用同一个 `--gb-ink`** —— 切状态时头像颜色一个像素都不变，变的全是动作。
-颜色回答的是「这是哪只 Bot」，不是「它在干嘛」。
-
-* **颜色 = 项目**（DSH Workspace）。一个项目一个色，与状态无关
-* **动作 = 这一刻在干嘛**
-
-### 颜色
-
-8 个官方身份墨色，取自 x.ai 站点包里 Grok Bot 头像的 ink 值，一字不改：
-
-| 名字 | 墨色 | 原型 |
-| --- | --- | --- |
-| 蓝 | `#1084FE` | blob（主角） |
-| 紫 | `#9159FE` | hex |
-| 橙 | `#FF9800` | cloud |
-| 粉 | `#FF309B` | wedge |
-| 橙红 | `#FF6700` | pebble |
-| 赭 | `#97683D` | teardrop |
-| 青 | `#00BCA6` | squircle |
-| 红 | `#FF263C` | tablet |
-
-调色板另有 8 个**扩充色**，命名与官方色同一套规则（英文小写 id、中文名单/双字、`#rrggbb`），
-只进调色板、不参与默认色的哈希发牌：
-
-| 名字 | 墨色 |
-| --- | --- |
-| 绿 | `#22B573` |
-| 墨绿 | `#0F7A4D` |
-| 黄 | `#F2B51C` |
-| 天蓝 | `#00A9E0` |
-| 靛 | `#5B5BD6` |
-| 品红 | `#C026D3` |
-| 橄榄 | `#7A8F2A` |
-| 灰 | `#6F7787` |
-
-* **Buddy** 没设过颜色 → workspaceId 哈希到 8 色之一（FNV-1a,稳定、跨机器一致）
-* 设过颜色 → Buddy 用你选的那个
-* 对比度不够时**只调明度、不动色相**
-
-⚠️ 哈希默认色只属于 **Buddy**（和它的灰色规则）。项目的**文件夹图标**不走这套：
-没设过颜色时文件夹保持 **DSH 原生颜色**，插件不标记、不写变量。见下面「文件夹」一节。
-
-**什么时候是灰的**（[src/widget/activity.js](src/widget/activity.js)）：
-
-| 情况 | 颜色 |
-| --- | --- |
-| 被选中 | 当前项目的颜色（永远，空闲也一样） |
-| working / waiting / blocked / thinking | 项目色 |
-| done 且活跃、未被消费 | 项目色 |
-| done 已被消费、或展示失活 | **灰** |
-| idle | **灰** |
-
-「点开看过」按**完成身份**记：选中期间显示项目色，切走之后才变灰。
-
-眼睛仍然填状态位背后的实际底色（官方 `.eye{fill:var(--bg)}`），
-亮色 / 暗色 / 自定义侧栏色都对得上。
-
-<p align="center">
-  <img src="./docs/project-colors-light.png" width="820" alt="亮色主题：同一项目跑完整个生命周期颜色不变；四个项目默认色一眼可分">
-</p>
-<p align="center">
-  <img src="./docs/project-colors-dark.png" width="820" alt="深色主题：同一项目跑完整个生命周期颜色不变；四个项目默认色一眼可分">
-</p>
-
-**在哪改**：项目行右侧的「⋯」菜单里，和「重命名 / 删除工作区」并列，多一项「颜色」。
-点开是调色板：16 个色块（8 个官方色 + 8 个扩充色）+ 自定义 hex 输入 + 「恢复默认」。
-
-<p align="center">
-  <img src="./docs/project-palette-light.png" width="620" alt="项目行的 ⋯ 菜单 → 颜色 → 调色板（亮色）">
-</p>
-
-未设置颜色时调色板**不假装已选**：没有任何色块被标成当前色，自定义输入框留空并提示
-「未设置（自定义 hex）」—— 只是打开调色板不会写入任何配置。设置过颜色后，对应的色块
-与自定义值才显示为当前选择。「恢复默认」的说明是**「文件夹跟随 DSH，Buddy 使用默认
-项目色。」**，不再把文件夹的默认颜色写成一个固定色值。
-
-改完**立刻**生效：该项目下所有已挂载的头像**和项目行左侧的原生文件夹图标**当场换色，
-不用等轮询、不用刷新。写入失败时头像与文件夹一起回滚并给出可观察提示；
-连续写入与轮询不会出现「旧响应覆盖新选择」。
-
-### 文件夹：默认就是 DSH 原生色
-
-项目行最前面那个 DSH 原生文件夹图标（展开/收起两种造型）只在**用户为该项目显式选过
-颜色**之后才跟着项目色走：
-
-| 状态 | 文件夹 | Buddy |
-| --- | --- | --- |
-| 从没选过颜色 | **DSH 原生色**（普通态宿主灰、含当前会话时宿主选中色、随明暗主题） | 哈希默认项目色 |
-| 选过预设色 / 自定义 hex | 所选项目色，与彩色 Buddy 主体同色 | 所选项目色 |
-| 点了「恢复默认」 | 立刻回到 DSH 原生色，刷新后仍是 | 回到哈希默认项目色 |
-
-<p align="center">
-  <img src="./docs/folder-ink-light.png" width="400" alt="浅色主题：显式选色的项目文件夹与彩色 Buddy 同为项目身份色；未设置的项目保持 DSH 原生灰">
-  <img src="./docs/folder-ink-dark.png" width="400" alt="深色主题：显式选色的项目文件夹与彩色 Buddy 同为项目身份色；未设置的项目保持 DSH 原生灰">
-</p>
-
-「原生色」不是一个固定色值，而是**宿主实时决定**的：普通态、含当前会话时的选中色
-（`folderActive`）、明暗主题、以及宿主以后任何样式变化。恢复方式是**撤销插件的颜色
-覆盖**（摘掉 `data-dsgb-workspace-folder` 与 `--dsgb-workspace-ink`），让宿主 CSS
-重新生效 —— 不硬编码灰色或蓝色，不把 `computedStyle` 读一次写回，也不用
-`color: inherit/initial` 冒充恢复，更不删宿主的 `folderActive` 等状态类。
-
-有显式颜色时与 Buddy 共用同一个取色入口（`inkOfProject`：同项目、同主题、同背景、
-同一套对比度规则）。判断依据是**有没有有效的显式配置**，不是颜色值是否等于哈希默认色：
-用户选的色即使恰好等于 `defaultInk(workspaceId)`，也仍然算「已设置」，文件夹照常着色。
-未分组项目沿用 `storeKey()` 的 `__ungrouped__` 规则。
-
-折叠的、空的、没有活跃会话的项目同样处理（不依赖会话记录）。Buddy 的灰色规则
-（空闲、失活、完成消费后）只作用于头像，不影响文件夹。图标本身仍是 DSH 的原生
-SVG（尺寸、占位、viewBox、描边、开合造型全部原样），只是它的 `currentColor` 指到
-项目墨色上；项目标题、箭头、菜单不会被一起染色，也不新增任何圆点或角标。
-
-**持久化**：写在 `$DSH_HOME/dsh-grok-buddy/colors.json`（默认 `~/.dsh/dsh-grok-buddy/colors.json`），
-按 workspaceId 存，顺手记一份目录路径作可读备份。
-
-```json
-{ "version": 1, "projects": { "proj-alpha": "#9159fe" },
-  "paths": { "proj-alpha": "/Users/space/IdeaProjects/demo" } }
-```
-
-不用 localStorage —— 桌面端和 dsh web 的来源会变，重启就丢。写盘是「写 tmp 再 rename」
-的原子写；文件损坏、字段缺失、非法颜色一律不崩，Buddy 退回哈希默认色、
-文件夹退回 DSH 原生色，并打一条 warn。
-
-### 新建文件夹自动配色与「工作区显示方式」
-
-**自动配色**：项目行 ⋯ 菜单 →「颜色」→ 调色板底部的「新建文件夹自动配色（全局）」。
-打开后，**之后新建的** Workspace 文件夹会由宿主半侧从调色板 16 色中随机挑一个
-**没有被任何项目显式使用**的颜色；16 色全被占用时退回随机 hex，并且仍然避开已用集合。
-已有文件夹一律不重算、不改色，已经重复的手动配色也不会被插件修改。开关关闭后，
-新建文件夹恢复 DSH 原来的行为，已自动分配的颜色保留。
-
-- **全量来源**：新增 **GET /dsh-grok-buddy/workspaces.json**。宿主权威来源是
-  `ctx.workspaceRegistry.list()`（按 `workspaceIds` 顺序返回 `WorkspaceEntity`，
-  实体字段为 `id`），并兼容 `workspaces` / `workspace` / `workspaceController` /
-  `workspaceService` 的 `list()` / `snapshot()` / `getSnapshot()` / `items` /
-  `workspaces`。服务不存在或形状不认识时返回 501，页面显示缺失契约并
-  **拒绝自动配色**；不使用 DOM 已渲染行、虚拟列表或 600ms 稳定窗口猜「新建」。
-- **基线**：点击开启时**重新请求一次** `workspaces.json`，用当下的全量列表
-  一次性写入 `knownWorkspaces` + `baselineComplete`；只有基线完成之后出现的
-  ID 才会进入自动分配。列表 `phase` 未 ready 或 `state=loading` 时返回 503，
-  绝不当空列表。
-- **服务端守卫**：已有显式颜色的重复请求成功返回原色；属于 `knownWorkspaces`
-  或 `autoAssignedWorkspaces`、但当前没有颜色的请求返回成功跳过，不落色；
-  `baselineComplete` 未建立时直接拒绝。因此用户重置成默认色、旧请求、
-  另一窗口迟到请求都不能把旧文件夹重新自动染色。
-- 多个新建文件夹同时出现时，服务端在同一个同步段里「读已用集合 → 选色 → 写盘」，
-  第二个请求会看到第一个的结果，因此不会撞色。
-- 颜色写盘失败会回滚内存并返回错误；颜色已写入、但 known/assigned 记录写失败时
-  返回可重试错误，页面重试后走「已有颜色」分支补记，不会改其它项目的颜色。
-- 设置持久化在 `$DSH_HOME/dsh-grok-buddy/settings.json`（默认
-  `~/.dsh/dsh-grok-buddy/settings.json`），与 colors.json 一样是原子写；
-  文件损坏或字段非法时退回「关闭/未建立基线」，不阻塞页面。
-
-**工作区显示方式**：侧栏「工作区」标题栏搜索图标左侧新增一个活动脉冲图标按钮。
-**左键**按当前显示方式过滤，再点一次摘掉插件自己的 `data-dsgb-mode` 和行标记，
-恢复宿主原来的列表、搜索与筛选状态；**右键**弹出菜单选显示方式，并调整「最近 N 个」的 N。
-
-三种显示方式：
-
-| 模式 | 值 | 显示什么 |
-| --- | --- | --- |
-| 显示进行中的项目与会话 | `active` | 默认。只留活跃会话行，隐藏没有活跃会话的分组；「展开其余 N 个会话」按钮与「未分组」标题行也不出现 |
-| 显示最近活跃的项目与会话 | `recent-with-projects` | 每个项目文件夹只留它自己最近的那个会话（含已不活跃的），未分组会话按最近 N 个照常显示 |
-| 显示最近活跃的会话 | `recent-sessions` | 只留全局最近 N 个会话行，项目文件夹整行隐藏 |
-
-- **N 可调**：菜单里的数字输入框，范围 1–50，默认 5；越界值夹到边界，非数字退回 5。
-- **持久化**：写在 `$DSH_HOME/dsh-grok-buddy/settings.json` 的 `workspaceDisplayMode`
-  与 `workspaceRecentLimit`，重启与客户端升级都不丢；缺字段或非法值退回
-  `active` + 5，与宿主半侧同一套规则。
-- **最近列表来源**：新增 **GET /dsh-grok-buddy/recent.json**，按 `updatedAt` 降序返回
-  `{ok, available, source, limit, sessions:[{id, updatedAt, running}], latest, ungrouped}`。
-  `latest` 是 `workspaceId → 该文件夹最近的那个会话 id`，`ungrouped` 是不属于任何
-  文件夹的最近 N 个会话 id —— 「显示最近活跃的项目与会话」靠这两个字段做到
-  「每个文件夹各留一条 + 未分组照常显示」，而不是全局最近 N 条（那会让大部分
-  文件夹一条不剩）。成员表读不到时两字段为空，页面退回全局最近 N 条语义。数据源依次尝试
-  `sessionController.list()` → `sessionQuery.listSessions()`（用 `header.createdAt`
-  兜底排序）→ `workspaceRegistry.snapshot()`；`blank` 会话与 `origin==='subagent'`
-  的子会话**以及宿主标记为已归档的会话**（`workspaceRegistry.archivedSessionIds`）
-  都不计入 N —— 宿主的 `sessionVisible()` 默认把归档会话整条隐藏，它们占掉名额
-  就会让「最近 5 条」只显示 4 条；拿不到归档名册时不做归档过滤。
-  **一个来源都拿不到时返回 200 + `available:false`**，页面据此
-  退回「只显示进行中」，绝不把侧栏清空。
-- **降级**：`recent` 模式但最近列表还没加载或不可用时，实际生效退回 `active`
-  （选择本身保留，数据恢复后自动按所选模式显示）。
-- **未分组会话**：宿主按 watermark（默认 5）把超出部分的会话折进「展开其余 N 个会话」
-  按钮里，未分组会话几乎总在其中。插件在筛选期间自动点开**本模式下确实有命中会话**
-  的分组，关闭筛选时再折回；用户亲手点过的按钮本轮不再接管。
-  **`active` 模式下这两处噪音不显示**：折叠按钮（`data-row-key^="overflow:"`）与
-  「未分组」标题行（`data-row-key="workspace:"`，空 id）都由 CSS 隐藏。藏的是标题行
-  本身而不是它的 `groupSection` —— 未分组会话就挂在那个 section 里，藏容器会连带吞掉
-  它们；那批会话的显隐仍由 `data-dsgb-active-empty` 看着。折叠按钮虽然不可见，
-  「先把有活跃会话的分组点开」这一步照旧执行，否则里面的会话根本不在 DOM 里，
-  活跃判定与展示都会落空；点开后 `hiddenCount` 归零，按钮本身也就不再渲染。
-
-按钮在移动端（触摸设备与窄视口）同样可用：视觉尺寸不变，命中区用伪元素向外扩，
-触摸设备与 `width<=480px` 下按钮放大到标题栏满高（36px）、图标同步放大到 18px，
-并补 `:active` 按下反馈（触摸没有 hover，否则点了像没反应）。`hover` 样式只在
-`(hover:hover)` 下生效，触摸设备不会留下粘滞高亮。搜索框展开时按钮仍然让位隐藏。
-
-活跃判定**复用头像已经算好的 `isActive`**（来自 [src/widget/activity.js](src/widget/activity.js)：
-thinking / working / waiting / blocked、选中行、以及尚未消费的完成），不另写一套优先级。
-blocked 的「已读」与头像同源：打开看过再切走后，这一轮提醒退回 idle，也不再算活跃。
-
-判定来源有两条，结果同源：
-
-- **已渲染的会话行** —— 直接读头像写的 `data-dsgb-tone`（active / dormant）。
-- **折叠文件夹里的会话** —— 宿主对折叠分区**根本不渲染**子行，所以这里不看 DOM：
-  读 `GET /dsh-grok-buddy/workspaces.json` 的 `members`（宿主 `workspaceRegistry`
-  的 `workspace.sessionIds` 投影，是「会话属于哪个文件夹」的权威来源），再把
-  `members` 里的每个会话交给 widget 的 `__dshGrokBuddy.activity(sessionIds)`。
-  该接口走的是与头像**完全相同**的一条链路（`semanticOf` → `displayOf` → `isActive`），
-  共用同一份完成生命周期记录，所以折叠状态下的完成、消费与失活阈值与展开时一致。
-  判定结果每个节拍重算，状态一变（开始跑、进入等待、完成、被消费）分组显隐随之更新。
-
-为了让折叠文件夹里的活跃会话**看得见**，`active` 模式开启期间会调用宿主项目行自己的
-`onToggle` 把「有活跃会话却折叠着」的文件夹临时展开，关闭筛选时再折回原来的
-展开状态：插件只展开它判定必要的那几个，用户亲手点过展开/折叠的文件夹一律不接管
-（展开失败时按 1.2s 退避、最多 4 次，绝不每帧硬点）。未分组分组（`data-row-key="workspace:"`，
-id 为空串）在宿主里同样是可折叠的项目行，判定与临时展开/折回一视同仁。
-
-「归属未知」与「确定为空」严格分开：列表还没拿到 `members`、某条目没给出
-`sessionIds`、或未分组集合算不出来时，该分组**保持可见** —— 宁可多显示，也不能因为
-读不到归属就把折叠文件夹全判成空。只有成员表明确说「这些会话都不活跃」才隐藏。
-
-`recent` 模式同样会临时展开「有最近会话却折叠着」的文件夹，判定换成
-「这个文件夹的成员里有没有最近 N 个会话之一」，其余规则（用户亲手切换不接管、
-退避重试、关闭时折回）与 `active` 模式一致。
-
-该开关不修改宿主的数据层筛选、搜索或归档状态，也不写入任何持久化的展开设置。
-
-### 最近活动的项目自动置顶
-
-**自动置顶**：项目行 ⋯ 菜单 →「颜色」→ 调色板底部的「最近活动的项目自动置顶（全局）」，
-默认开启。规则是「**新会话开始活动**时把它所在的文件夹移到第一位」，不是「谁在跑谁就在前」：
-
-- a1 里开一个新会话并开始执行 → a1 移到第一位；
-- 之后 a2 也开新会话开始执行 → a2 移到第一位，a1 退到第二；
-- 此时 a1 那个会话**继续跑**（下一轮、工具调用、等待审批）→ 不动，a2 仍在第一位；
-- 只有 a1 **又开了一个新会话**并开始执行，a1 才会再回到第一位。
-
-判据是「本插件第一次见到这个 sessionId 的 `turn/start`」，**不是** `turn === 1`：
-宿主恢复会话时轮次号从历史继续递增，用轮次号会把「恢复后继续对话」误判成新会话。
-子会话（`header.origin === 'subagent'`）不参与，它们跟着父会话跑，置顶父项目就够了。
-
-- **排序走宿主自己的接口**：服务端 [lib/promote.js](lib/promote.js) 调
-  `workspaceRegistry.insertBefore(id, firstId)`。宿主 `WorkspaceFeed` 监听
-  `domain/changed`，`workspaceIds` 一变就 `publish({type:'order'})`，侧栏自己重排；
-  插件前端**不碰 DOM 顺序**，也不写任何持久化的排序设置。
-- **归属来源**：先按 `workspaceRegistry.list()` 里各条目的 `sessionIds` 找会话属于哪个
-  文件夹；会话刚创建、还没 attach 时用 `header.cwd` 走 `resolveByPath` 兜底，
-  仍找不到就按 400ms 退避重试 4 次，最后只记一条 warn，不抛错。
-- **不打断会话**：这个模块挂在 `session/event` 上，所有异常都在内部吞掉并降级成日志，
-  绝不把错误带进会话提交路径；并发触发时串行执行，顺序确定。
-- 只有一个文件夹、或目标已经在第一位时不调用 `insertBefore`，不产生无意义的写入。
-- 开关持久化在 `$DSH_HOME/dsh-grok-buddy/settings.json` 的
-  `autoPromoteActiveWorkspace`（缺字段按开启算），与自动配色共用同一个设置文件。
-
-### 动作
+<details>
+<summary>动作规格：每个状态到底在动什么</summary>
 
 六个状态各对一个**动作**（动作名不是状态名）。动作的具体形态与量测过程见
 [docs/motion-spec.md](docs/motion-spec.md)，实现见 [src/grokbot/motion.js](src/grokbot/motion.js)。
@@ -554,7 +679,10 @@ done 在 reduced-motion 下仍是 done。
 静态姿态也保留六态的可识别性，不会全退回普通圆脸：
 blocked 还是感叹号、thinking 还是三颗点、done 还是头像 + 轨道、working 还是带头像与拖尾。
 
-### 动态预览与真浏览器核对
+</details>
+
+<details>
+<summary>动态预览与真浏览器核对</summary>
 
 [preview.html](preview.html) 用**产品同一个渲染器**做对照台，不是另写一套演示动画：
 
@@ -596,7 +724,10 @@ node scripts/doc-shot.mjs 'docs/project-colors.html?palette=1' docs/project-pale
 `docs/project-colors.html` 是一个**截图台**：它伪造宿主那两份 JSON（state.json / colors.json），
 其余全走真实的 `lib/widget.js`，所以图里的头像、文件夹着色、调色板都是产品代码画的。
 
-## 界面适配：不是只有侧栏那一种行
+</details>
+
+<details>
+<summary>界面适配：搜索结果行、悬停卡片与窄屏</summary>
 
 DSH 的会话在不同表面的 DOM **结构不同**，不能假设都是 `[data-row-key^="session:"]`：
 
@@ -631,27 +762,10 @@ head 注入，不是 client 模块）。本插件不修改安装包、不依赖 
 同一 session 在多个表面同时显示时，**共享事实与完成消费**，但各自拥有独立的 DOM
 动画实例。
 
-## 安装
+</details>
 
-要求 **DeepSeek Harness ≥ 0.2.1-rc.5**（`package.json` 的 `engines.dsh`）。
-0.2.2 起宿主在会话行前导位里二选一渲染：非 idle 时画自己的状态点，idle 时才把
-`sidebar.session.row.leading` 槽位让出来 —— 本插件直接往那个 `span.slot` 里插头像，
-两种情况下都能挂上，并把宿主的状态点藏掉（状态由头像自己表达）。
-
-```bash
-dsh plugin --profile <PROFILE> add github:devzer0o0/dsh-grok-buddy
-```
-
-装完确认三件事：
-
-1. `node_modules/dsh-grok-buddy` 里有 `lib/index.js` 和 `lib/widget.js`；
-   缺了就在插件目录跑一次 `npm run build`（或 `node scripts/build.mjs`），再重新装。
-2. profile 的 `package.json` 里 `dsh.profile.bundles` 包含 `dsh-grok-buddy`。
-3. **重启宿主**（见下一节 —— 只刷新页面不会加载宿主侧改动）。
-
-插件清单在 [cordis.patch.yml](cordis.patch.yml)（`package.json` 的 `dsh.bundle.patch` 指向它）。
-
-## 刷新、重启与验收（三件事不一样）
+<details>
+<summary>刷新、重启与验收（三件事不一样）</summary>
 
 | 动作 | 生效范围 | 说明 |
 | --- | --- | --- |
@@ -667,7 +781,10 @@ dsh plugin --profile <PROFILE> add github:devzer0o0/dsh-grok-buddy
 
 第 2 条不过，说明宿主还没重启 —— 此时页面即使刷了小版本也拿不到新语义。
 
-## 诊断（默认关闭）
+</details>
+
+<details>
+<summary>诊断（默认关闭）</summary>
 
 不复默认无限期后台采样。诊断是一个**一次性窗口**：
 
@@ -695,7 +812,10 @@ display / visibility / opacity、动画是否在跑、aria-label。
 **不会**上传会话标题、正文、工具参数、路径或凭据（服务端还有一层白名单兜底）。
 GET 返回 200 但 `probe` 为 null **不算**链路通 —— 那表示没开窗口或没有样本。
 
-## 工作原理
+</details>
+
+<details>
+<summary>工作原理：注入点、事件来源与状态机</summary>
 
 宿主半侧（[lib/index.js](lib/index.js)）：
 
@@ -783,7 +903,10 @@ stopCode / stopTurnKey`。校验只有一处实现（[src/decision.js](src/decis
 **只读观测**：不写会话、不改模型请求。卸载后把节点、监听、定时器、样式、
 全局对象全部清掉，并恢复宿主自己的属性。
 
-## 开发
+</details>
+
+<details>
+<summary>开发与测试</summary>
 
 ```bash
 node scripts/build.mjs            # src/ → lib/widget.js（单文件 IIFE）
@@ -814,7 +937,10 @@ node scripts/bundle-check.mjs --shots    # 顺带把截图落到临时目录
 
 `preview.html` 与 `docs/*.html` 跑的都是构建产物本身，不依赖 DSH。
 
-## 未完成与已知边界
+</details>
+
+<details>
+<summary>未完成与已知边界</summary>
 
 **功能缺口（需宿主改动，本插件不猜）**
 
@@ -835,6 +961,8 @@ node scripts/bundle-check.mjs --shots    # 顺带把截图落到临时目录
 * 兜底完成周期的 `generation` 是页面内存计数，**跨重启严格去重不成立**。
 * `prefers-reduced-motion` 的静态姿态只保证六态在素材层可区分；
   侧栏里（24px）的可辨识度以真实截评为准，不以放大预览为准。
+
+</details>
 
 ## 致谢与许可
 
