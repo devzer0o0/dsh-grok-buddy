@@ -35,6 +35,24 @@ async function mount(t, options) {
   const effects = []
   let projectionRegistered = null
   const projectionListeners = new Set()
+  const projectionCalls = { getProjections: 0, snapshot: 0, stateOf: 0 }
+  const mode = options !== undefined && typeof options.projectionMode === 'string' ? options.projectionMode : 'stateOf'
+
+  /**
+   * 0.3.0 ProjectionSnapshot 的真实形状：{ asOfSeq, values, meta }。
+   * 内层 userQuestions 是 wire view（{ active, settled }），不是 raw state。
+   */
+  const projectionSnapshot = (keys) => {
+    const value = projectionRegistered
+    const wire = value !== undefined && value !== null && typeof value === 'object' && value.questions !== undefined
+      ? value.questions
+      : value
+    return {
+      asOfSeq: 7,
+      values: keys === undefined || keys.includes('userQuestions') ? { userQuestions: wire } : {},
+      meta: {},
+    }
+  }
 
   const ctx = {
     logger: { warn() {} },
@@ -51,23 +69,38 @@ async function mount(t, options) {
     },
     inject(deps, factory) {
       if (options !== undefined && options.noProjections === true) return
+      const projections = {}
+      if (mode === 'getProjections' || mode === 'all') {
+        projections.getProjections = (_session, keys) => {
+          projectionCalls.getProjections += 1
+          return projectionSnapshot(keys)
+        }
+      }
+      if (mode === 'snapshot' || mode === 'all') {
+        projections.snapshot = (_session, keys) => {
+          projectionCalls.snapshot += 1
+          return projectionSnapshot(keys)
+        }
+      }
+      if (mode === 'stateOf' || mode === 'all') {
+        projections.stateOf = (_session, key) => {
+          projectionCalls.stateOf += 1
+          if (key !== 'userQuestions') return undefined
+          if (projectionRegistered === undefined) return undefined
+          if (typeof projectionRegistered === 'function') return projectionRegistered()
+          return projectionRegistered
+        }
+      }
+      projections.onChanged = (listener) => {
+        projectionListeners.add(listener)
+        return () => projectionListeners.delete(listener)
+      }
       // 投影侧也是真实的 Cordis 子上下文：必须有 effect 才能注册订阅
       factory({
         effect(fn, label) {
           return ctx.effect(fn, label)
         },
-        sessionProjections: {
-          stateOf(_session, key) {
-            if (key !== 'userQuestions') return undefined
-            if (projectionRegistered === undefined) return undefined
-            if (typeof projectionRegistered === 'function') return projectionRegistered()
-            return projectionRegistered
-          },
-          onChanged(listener) {
-            projectionListeners.add(listener)
-            return () => projectionListeners.delete(listener)
-          },
-        },
+        sessionProjections: projections,
       })
     },
     webServer: {
@@ -125,6 +158,7 @@ async function mount(t, options) {
     get projectionSubscribed() {
       return projectionListeners.size > 0
     },
+    projectionCalls,
   }
 }
 
@@ -296,4 +330,38 @@ test('B14b 已确认的错误停止压过残留的挂起提问，并输出停止
   assert.equal(row.stopSource, 'turn/end:error')
   assert.equal(row.stopCode, 'QUOTA')
   assert.equal(row.turnKey, 's1#1', '停止事实必须带当前轮身份，页面才能核验')
+})
+
+
+test('B15 0.3.0 getProjections()：只有新读法也能读到 wire view 里的挂起提问', async (t) => {
+  const h = await mount(t, { projectionMode: 'getProjections' })
+  h.emitSessionEvent(session, { type: 'turn/start', data: { turn: 1 } })
+  h.setProjection(rawState([openQuestion('q-030', true)], true))
+  const body = await h.state()
+  assert.equal(body.sessions[0].phase, 'waiting', 'getProjections().values.userQuestions 必须被读到')
+  assert.equal(body.sessions[0].pendingKind, 'question')
+  assert.ok(h.projectionCalls.getProjections > 0)
+  assert.equal(h.projectionCalls.snapshot, 0, '不该回头调用 deprecated snapshot')
+  assert.equal(h.projectionCalls.stateOf, 0, '不该回头调用会 logger.warn 的 stateOf')
+})
+
+test('B16 新旧读法同时存在时优先 getProjections()', async (t) => {
+  const h = await mount(t, { projectionMode: 'all' })
+  h.emitSessionEvent(session, { type: 'turn/start', data: { turn: 1 } })
+  h.setProjection(rawState([openQuestion('q-priority', true)], true))
+  const body = await h.state()
+  assert.equal(body.sessions[0].phase, 'waiting')
+  assert.ok(h.projectionCalls.getProjections > 0)
+  assert.equal(h.projectionCalls.snapshot, 0)
+  assert.equal(h.projectionCalls.stateOf, 0)
+})
+
+test('B17 没有 getProjections 时仍回退 snapshot()（0.2.x 宿主）', async (t) => {
+  const h = await mount(t, { projectionMode: 'snapshot' })
+  h.emitSessionEvent(session, { type: 'turn/start', data: { turn: 1 } })
+  h.setProjection(rawState([openQuestion('q-snapshot', true)], true))
+  const body = await h.state()
+  assert.equal(body.sessions[0].phase, 'waiting')
+  assert.ok(h.projectionCalls.snapshot > 0)
+  assert.equal(h.projectionCalls.stateOf, 0)
 })

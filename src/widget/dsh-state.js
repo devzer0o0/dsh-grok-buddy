@@ -6,7 +6,11 @@
  *   · 会话文件在磁盘上、但这一轮 host 还没对它发过事件
  *
  * 它们在登记表里查不到，只能靠 DSH 自己在行里画的状态点：
- *   <span data-state="idle|ongoing|warning|done">
+ *   <span data-state="idle|ongoing|warning|error|done">
+ *
+ * 0.3.0 的 StateDot 新增 error：它表示「已完成、但这一轮失败，且尚未读」。
+ * 这是宿主直接画出来的**失败完成**证据，不是持久错误态；既不能当 done 庆祝，
+ * 也不能在没有停止证据时被我们的 blocked 降级规则吞成 idle。
  *
  * 融合规则（不是「有值就优先」，也不是「DSH 说 done 就永远覆盖」）：
  *
@@ -14,11 +18,12 @@
  *      DSH 那个点只有四档，分不出「在跑工具」和「在想」。
  *      ⚠️ blocked **不在**「无条件优先」之列：它必须带任务级停止证据
  *      （stopCertain）才可信，否则旧宿主/旧缓存的 blocked 会冒充已确认停止。
- *   2. DSH 说 done、我们也说 done → done（一致）。
- *   3. 我们说 idle 但 DSH 说 done：只有**该完成记录未被消费**时才采信 DSH。
+ *   2. DSH 说 error → blocked（失败完成不庆祝）；我们的强证据仍然优先。
+ *   3. DSH 说 done、我们也说 done → done（一致）。
+ *   4. 我们说 idle 但 DSH 说 done：只有**该完成记录未被消费**时才采信 DSH。
  *      已消费的完成记录，DSH 遗留的 done 不能让它重新庆祝。
- *   4. DSH 说 ongoing / warning 而我们只有 idle（插件中途接入）→ 采信 DSH。
- *   5. 其余用我们的。
+ *   5. DSH 说 ongoing / warning 而我们只有 idle（插件中途接入）→ 采信 DSH。
+ *   6. 其余用我们的。
  *
  * 「DSH 因已读而移除完成点」不会擦除历史完成事实 —— 事实在宿主登记表里，
  * 这里只决定**这一刻画什么**。
@@ -31,6 +36,9 @@ const STATE_MAP = Object.freeze({
   done: 'done',
   ongoing: 'thinking',
   warning: 'waiting',
+  // 宿主的 error 是「失败完成」的未读提示：展示成 blocked 的感叹号，
+  // 但不等于插件自己的「有任务级停止证据的 blocked」——source 会标成 dsh-error。
+  error: 'blocked',
   idle: 'idle',
 })
 
@@ -101,9 +109,18 @@ export function mergePhase(input) {
 
   if (dshState === null) return { phase: ours, source: 'plugin', dshState: raw }
 
-  // 1) 我们的强证据优先
+  // 1) 我们的强证据优先。新一轮已经开始时，旧的未读失败点可以被更强的
+  //    工作/思考/等待事实覆盖（宿主侧栏在有 running 时也不会画 error）。
   if (OURS_WINS.has(ours)) return { phase: ours, source: 'plugin', dshState: raw }
-  // 1b) blocked 只在**有停止证据**时才压过 DSH 的粗粒度信号。
+
+  // 2) DSH 说 error：这是宿主给出的「失败完成」直接证据。它和 done 一样
+  //    属于完成态，但失败不能庆祝；也不能因为我们的 blocked 没有事件流
+  //    stopCertain 就降级成 idle（那样用户会看不到失败）。
+  if (raw === 'error') {
+    return { phase: 'blocked', source: 'dsh-error', dshState: raw }
+  }
+
+  // 2b) blocked 只在**有停止证据**时才压过 DSH 的粗粒度信号。
   //     没有证据的 blocked 交给调用方降级（这里不凭空造出别的状态）。
   if (ours === 'blocked') {
     return opts.stopCertain === true
@@ -111,11 +128,11 @@ export function mergePhase(input) {
       : { phase: 'idle', source: 'blocked-without-evidence', dshState: raw }
   }
 
-  // 2) 都说完成
+  // 3) 都说完成
   if (ours === 'done' && dshState === 'done') return { phase: 'done', source: 'agree', dshState: raw }
 
   if (dshState === 'done') {
-    // 3) DSH 说完成：已被消费的完成记录不能因此重新庆祝
+    // 4) DSH 说完成：已被消费的完成记录不能因此重新庆祝
     if (opts.consumed === true) return { phase: 'idle', source: 'consumed', dshState: raw }
     // 宿主已经明确说过「这条完成展示已失活」时，遗留的 DOM done 不能把它顶回 done。
     // 这正是「灰色庆祝」那条：状态文字是 idle、实例却还在 celebrate。
@@ -131,10 +148,10 @@ export function mergePhase(input) {
   // DSH 说 idle：以我们的为准（我们可能刚收到更准的完成/空闲事实）
   if (dshState === 'idle') return { phase: ours, source: 'plugin', dshState: raw }
 
-  // 4) DSH 说 ongoing / warning，而我们没有更强的事实（含插件中途接入）
+  // 5) DSH 说 ongoing / warning，而我们没有更强的事实（含插件中途接入）
   if (ours === 'idle' || known !== true) return { phase: dshState, source: 'dsh', dshState: raw }
 
-  // 5) 其余用我们的
+  // 6) 其余用我们的
   return { phase: ours, source: 'plugin', dshState: raw }
 }
 

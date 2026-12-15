@@ -38,6 +38,15 @@ dsh plugin --profile web add dsh-grok-buddy
 
 装完**重启宿主**（不是只刷新页面），侧栏里的会话行就会变成 GrokBot。要求 DeepSeek Harness ≥ 0.2.1-rc.5、Node ≥ 22。
 
+> **兼容性**：已在 **DeepSeek Harness 0.3.0-rc.2** 上验证。0.3.0 新增的
+> `sessionProjections.getProjections()`、`origin: 'side'`、`data-state="error"`、
+> 路由默认 `auth: 'required'` 都做了能力探测 / 降级适配；旧宿主仍走
+> `snapshot()`、`stateOf()`，其路由也没有这层认证要求。
+>
+> 0.3.0 起插件的 HTTP 路由沿用宿主默认的 `auth: 'required'`，**不带登录态的
+> `curl http://127.0.0.1:<port>/dsh-grok-buddy/...` 会 401**。验收与诊断命令
+> 请改在 DSH 页面控制台里用同源 `fetch()` 执行（见下文）。
+
 - 不改 DSH 源码，不需要 fork，不写你的会话与消息
 - 零运行时依赖；卸载后节点、监听、定时器、样式和全局对象全部清掉
 - 桌面端与 dsh web 都支持，走宿主同一条 `webserver/index-inject` 注入路径
@@ -66,6 +75,10 @@ dsh plugin --profile web add dsh-grok-buddy
 | **blocked** 已阻止 | 头像退场，静止的感叹号 | 当前任务被权威终态确认因错误停止 |
 | **thinking** 思考 | 头像退场，三颗圆点依次脉动 | 模型在请求 / 推理 / 生成，且没有更高优先级事实 |
 | **done** 完成 | 转头 + 翻滚 + 轨道，持续庆祝 | 当前轮有明确成功终态，且尚未被查看消费 |
+
+> 0.3.0 的宿主状态点新增 `data-state="error"`：它表示「已完成、但这一轮失败，
+> 且尚未读」。插件把它映射成 **blocked 的感叹号**，**不会**当成 done 庆祝；
+> 它是宿主直接画出的失败完成证据，不会伪造插件事件流里的 `stopCertain`。
 
 <p align="center">
   <img src="./docs/effect.gif" width="560" alt="六态实时动画：空闲眨眼转头、working 甩头带拖尾、waiting 横线眼呼吸、blocked 感叹号静止、thinking 三点脉动、done 轨道环绕">
@@ -775,11 +788,24 @@ head 注入，不是 client 模块）。本插件不修改安装包、不依赖 
 
 **判据（不要只看版本字符串）**：
 
-1. `curl -s <host>/dsh-grok-buddy/widget.js | md5` 与工作区 `lib/widget.js` 一致 → 页面脚本层已更新
-2. `curl -s <host>/dsh-grok-buddy/state.json` 里每行**有 `reason` 与 `completionKey` 字段** → 宿主层已加载新版
-3. 页面里 `__dshGrokBuddy.version` 与构建标识一致 → 页内实例是新的
+0.3.0 起路由默认要求认证，命令行 `curl` 没有登录态会拿到 401。请在 **DSH 页面
+的开发者工具 Console** 里执行同源 `fetch()`：
+
+```js
+// 1) 页面脚本层：取回服务端正在提供的 bundle 文本 / 摘要
+const bundled = await (await fetch('/dsh-grok-buddy/widget.js', { cache: 'no-store' })).text()
+bundled.length
+
+// 2) 宿主层：每行应有 reason 与 completionKey 字段
+const state = await (await fetch('/dsh-grok-buddy/state.json', { cache: 'no-store' })).json()
+state.sessions[0] && 'reason' in state.sessions[0] && 'completionKey' in state.sessions[0]
+
+// 3) 页内实例：与构建标识一致
+window.__dshGrokBuddy.version
+```
 
 第 2 条不过，说明宿主还没重启 —— 此时页面即使刷了小版本也拿不到新语义。
+如果一定要用 `curl`，需带上宿主自己的登录 cookie；不要因为 401 就重装插件。
 
 </details>
 
@@ -788,21 +814,28 @@ head 注入，不是 client 模块）。本插件不修改安装包、不依赖 
 
 不复默认无限期后台采样。诊断是一个**一次性窗口**：
 
-```bash
-# 1) 打开一个采样窗口（最长 60 秒）
-curl -s -X POST -H 'Content-Type: application/json' \
-  -d '{"action":"arm","ms":10000}' \
-  http://127.0.0.1:<port>/dsh-grok-buddy/probe-control.json
+0.3.0 的路由默认 `auth: 'required'`，下面命令请在 **DSH 页面 Console** 里执行
+（同源、自带登录态；命令行 curl 会 401）：
 
-# 2) 页面上触发采样：window.__dshGrokBuddy.armProbe(5000)
+```js
+const post = (path, body) => fetch(path, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+}).then((response) => response.json())
+const get = (path) => fetch(path, { cache: 'no-store' }).then((response) => response.json())
 
-# 3) 取回样本
-curl -s http://127.0.0.1:<port>/dsh-grok-buddy/probe.json
+// 1) 打开一个采样窗口（最长 60 秒）
+await post('/dsh-grok-buddy/probe-control.json', { action: 'arm', ms: 10000 })
 
-# 4) 关掉
-curl -s -X POST -H 'Content-Type: application/json' \
-  -d '{"action":"disarm"}' \
-  http://127.0.0.1:<port>/dsh-grok-buddy/probe-control.json
+// 2) 页面上触发采样
+window.__dshGrokBuddy.armProbe(5000)
+
+// 3) 取回样本
+await get('/dsh-grok-buddy/probe.json')
+
+// 4) 关掉
+await post('/dsh-grok-buddy/probe-control.json', { action: 'disarm' })
 ```
 
 样本里有：build、pageId、采样时间与接收时间、是否过期（stale / ageMs）、
@@ -826,15 +859,20 @@ GET 返回 200 但 `probe` 为 null **不算**链路通 —— 那表示没开�
   按 `attemptId` 记住 start 帧的 turn 再还原 —— 否则折叠器拿到 `undefined`，
   两道身份门闸全跳过，迟到的旧分片就能给已结束的任务续命
 * 订阅 `agent/status` 与 `agent/error`：agent 是否在跑、有没有崩
-* 读 `sessionProjections` 的 userQuestions：挂起的提问与计划评审。优先用
-  `snapshot(session, ['userQuestions'])`（返回 `{ asOfSeq, values }`，values 是 wire view），
-  `stateOf(session, key)` 在 0.2.2 已标 deprecated，只作旧宿主回退
+* 读 `sessionProjections` 的 userQuestions：挂起的提问与计划评审。0.3.0 优先用
+  `getProjections(session, ['userQuestions'])`；旧宿主回退
+  `snapshot(session, ['userQuestions'])`（两者都返回 `{ asOfSeq, values }`，values 是
+  wire view），再回退到 0.2.2 起已 deprecated、且会 `logger.warn` 的
+  `stateOf(session, key)`
 * [lib/fold.js](lib/fold.js) 把这些折成**事实**（不产出状态名）
 * [src/decision.js](src/decision.js) 用事实 + 展示输入算出**六态**（唯一决策表）
 * 暴露 `GET /dsh-grok-buddy/state.json`，并在页面 head 注入 `/dsh-grok-buddy/widget.js`
 * 暴露 `GET/POST /dsh-grok-buddy/colors.json`、`probe.json`、`probe-control.json`
 * 暴露 `GET /dsh-grok-buddy/workspaces.json`（Workspace 全量列表 + 成员投影）与
-  `GET /dsh-grok-buddy/recent.json`（最近 N 个会话，供「工作区显示方式」用）
+  `GET /dsh-grok-buddy/recent.json`（最近 N 个会话，供「工作区显示方式」用）。
+  两处都按 0.3.0 侧栏口径剔除 `subagent` / `side` 会话、保留 `rewind`；
+  `recent.json` 还会带回 `pinnedSessionIds`，让旧但置顶的会话在 recent 模式下
+  不被截掉
 
 注入走两条路：`webserver/index-inject` 结构化注入行（桌面版唯一受支持的方式），
 外加 `webServer.tapIndex` 兜底（Host 自己渲染 index.html 时）。

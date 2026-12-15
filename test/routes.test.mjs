@@ -639,3 +639,128 @@ test('index-inject：推一条 head 里的 script 行', () => {
     home.restore()
   }
 })
+
+
+// ── 0.3.0 兼容：origin / side、pinned、成员过滤 ─────────────────────────────
+
+test('recent.json：0.3.0 side 会话不占最近 N 名额，rewind 仍是正常会话', async () => {
+  const home = withTempHome()
+  try {
+    const sessions = [
+      { sessionId: 'side-new', updatedAt: 999, cwd: '/p/a', origin: 'side', parentSessionId: 's0' },
+      { sessionId: 'normal', updatedAt: 500, cwd: '/p/a', origin: undefined },
+      { sessionId: 'rewind', updatedAt: 400, cwd: '/p/a', origin: 'rewind' },
+      { sessionId: 'sub', updatedAt: 990, cwd: '/p/a', origin: 'subagent' },
+    ]
+    const { routes } = boot({ sessionController: { list: () => sessions } })
+    const body = JSON.parse((await call(routes.get('/dsh-grok-buddy/recent.json'), 'GET')).body)
+    assert.deepEqual(body.sessions.map((row) => row.id), ['normal', 'rewind'], 'side 与 subagent 都要剔除，rewind 保留')
+  } finally {
+    home.restore()
+  }
+})
+
+test('recent.json：旧形状 header.origin 也能识别 side / subagent', async () => {
+  const home = withTempHome()
+  try {
+    const list = [
+      { header: { id: 'side', createdAt: 300, origin: 'side' } },
+      { header: { id: 'ok', createdAt: 100, origin: 'rewind' } },
+      { header: { id: 'sub', createdAt: 200, origin: 'subagent' } },
+    ]
+    const { routes } = boot({ sessionQuery: { listSessions: () => list } })
+    const body = JSON.parse((await call(routes.get('/dsh-grok-buddy/recent.json'), 'GET')).body)
+    assert.deepEqual(body.sessions.map((row) => row.id), ['ok'])
+  } finally {
+    home.restore()
+  }
+})
+
+test('recent.json：置顶会话不占最近 N 名额，但始终出现在 pinned 里', async () => {
+  const home = withTempHome()
+  try {
+    const sessions = []
+    for (let i = 0; i < 8; i += 1) {
+      sessions.push({ sessionId: 's' + i, updatedAt: 1000 - i, cwd: '/p/x' })
+    }
+    const { routes } = boot({
+      sessionController: { list: () => sessions },
+      workspaceRegistry: { list: () => [], pinnedSessionIds: ['s7'] },
+    })
+    const body = JSON.parse((await call(routes.get('/dsh-grok-buddy/recent.json'), 'GET')).body)
+    assert.deepEqual(body.sessions.map((row) => row.id), ['s0', 's1', 's2', 's3', 's4'])
+    assert.deepEqual(body.pinned, ['s7'], '落选最近 N 的置顶会话也要交给页面保留')
+  } finally {
+    home.restore()
+  }
+})
+
+test('workspaces.json：members 里剔除 subagent / side 成员', async () => {
+  const home = withTempHome()
+  try {
+    const { ctx, routes } = makeCtx()
+    ctx.get = (name) => {
+      if (name === 'workspaceRegistry') {
+        return {
+          list: () => [
+            { id: 'ws-a', sessionIds: ['s1', 'side1', 'sub1', 's2'] },
+            { id: 'ws-b', sessionIds: [] },
+          ],
+        }
+      }
+      if (name === 'sessionController') {
+        return {
+          list: () => [
+            { sessionId: 's1', updatedAt: 1, cwd: '/p', blank: false },
+            { sessionId: 'side1', updatedAt: 2, cwd: '/p', origin: 'side' },
+            { sessionId: 'sub1', updatedAt: 3, cwd: '/p', origin: 'subagent' },
+            { sessionId: 's2', updatedAt: 4, cwd: '/p', origin: 'rewind' },
+          ],
+        }
+      }
+      return undefined
+    }
+    apply(ctx)
+    const body = JSON.parse((await call(routes.get('/dsh-grok-buddy/workspaces.json'), 'GET')).body)
+    assert.deepEqual(body.members, [
+      { workspaceId: 'ws-a', sessionIds: ['s1', 's2'], known: true },
+      { workspaceId: 'ws-b', sessionIds: [], known: true },
+    ])
+  } finally {
+    home.restore()
+  }
+})
+
+test('workspaces.json：sessionController 不可用时成员表原样返回，不误删', async () => {
+  const home = withTempHome()
+  try {
+    const { ctx, routes } = makeCtx()
+    ctx.get = (name) =>
+      name === 'workspaceRegistry'
+        ? { list: () => [{ id: 'ws-a', sessionIds: ['s1', 's2'] }] }
+        : undefined
+    apply(ctx)
+    const body = JSON.parse((await call(routes.get('/dsh-grok-buddy/workspaces.json'), 'GET')).body)
+    assert.deepEqual(body.members, [{ workspaceId: 'ws-a', sessionIds: ['s1', 's2'], known: true }])
+  } finally {
+    home.restore()
+  }
+})
+
+
+test('index-inject：0.3.0 的 scoped emit(table, peer) 下仍推一条 head script', () => {
+  const home = withTempHome()
+  try {
+    const { listeners } = boot()
+    const table = []
+    // 0.3.0 的 webserver/index-inject 是 scoped emit，第二个参数是 PeerScope；
+    // 插件只读 table，不能因为多了一个参数就漏注入。
+    const peer = { kind: 'local' }
+    for (const handler of listeners.get('webserver/index-inject') || []) handler(table, peer)
+    assert.equal(table.length, 1)
+    assert.equal(table[0].kind, 'script')
+    assert.equal(table[0].placement, 'head')
+  } finally {
+    home.restore()
+  }
+})

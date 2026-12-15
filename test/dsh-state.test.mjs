@@ -85,3 +85,27 @@ test('null / undefined 输入不炸', () => {
   assert.equal(mergePhase({}).phase, 'idle')
   assert.equal(mergePhase(undefined).phase, 'idle')
 })
+
+
+// ── 0.3.0 StateDot 新增 error（失败完成）──────────────────────────────────
+
+test('0.3.0 的 data-state="error" 映射成 blocked，并保留 dsh-error 来源', () => {
+  assert.equal(dshStateOf(row('error')), 'blocked', '失败完成要显示感叹号')
+  assert.equal(fallbackPhase(row('error')), 'blocked', '插件没有事件流时也能看到失败')
+  const merged = mergePhase({ phase: 'idle', known: false, row: row('error') })
+  assert.equal(merged.phase, 'blocked')
+  assert.equal(merged.source, 'dsh-error', '这是宿主画出的展示证据，不是我们猜的 blocked')
+  assert.equal(merged.dshState, 'error', '诊断保留原始取值')
+})
+
+test('error 与 done 不同：未读失败不庆祝，也不被 consumed 规则抹成 idle', () => {
+  assert.notEqual(dshStateOf(row('error')), dshStateOf(row('done')))
+  const merged = mergePhase({ phase: 'idle', known: true, consumed: true, row: row('error') })
+  assert.equal(merged.phase, 'blocked')
+})
+
+test('新一轮的强证据（working / waiting / thinking）压过残留的 error 点', () => {
+  for (const ours of ['working', 'waiting', 'thinking']) {
+    assert.equal(mergePhase({ phase: ours, known: true, row: row('error') }).phase, ours)
+  }
+})

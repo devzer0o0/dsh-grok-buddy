@@ -420,6 +420,40 @@ test('D2 unknown done → 消费 → ongoing → done：第二次完成重新庆
   assert.equal(motionOf(made.slot), 'orbit', '新周期要重新庆祝')
 })
 
+test('D2b 宿主把 done 标为已读（同一行变 idle）时，插件同步消费', async () => {
+  const h = await boot()
+  const section = makeSection(h.doc, 'proj-a')
+  // 未知会话：完成身份只能来自原生 done 兜底，最容易和宿主已读状态脱节。
+  const made = makeRow(h.doc, section, 'ghost', false, 'done')
+  h.setState({ ok: true, sessions: [] })
+  await h.advance(600)
+  assert.equal(phaseOf(made.slot), 'done', '先进入完成展示')
+
+  // 用户右键「标记已读」/ 宿主自动确认：DOM 点明确回到 idle。
+  made.dot.setAttribute('data-state', 'idle')
+  await h.advance(600)
+  assert.equal(phaseOf(made.slot), 'idle', '宿主已读后插件完成生命周期要同步消费')
+  assert.equal(motionOf(made.slot), IDLE_MOTION)
+  const records = h.api.completions()
+  assert.ok(records.some((record) => record.consumed === true), '消费状态要落进同一份完成记录')
+})
+
+test('D2c 行被折叠/卸载（读不到 data-state）不算宿主已读', async () => {
+  const h = await boot()
+  const section = makeSection(h.doc, 'proj-a')
+  const made = makeRow(h.doc, section, 'ghost', false, 'done')
+  h.setState({ ok: true, sessions: [] })
+  await h.advance(600)
+  assert.equal(phaseOf(made.slot), 'done')
+
+  // 整个分区从 DOM 里摘掉：看不到行 ≠ 用户读过。
+  section.remove()
+  await h.advance(600)
+  section.appendChild(made.row.parentElement.parentElement)
+  await h.advance(600)
+  assert.equal(phaseOf(made.slot), 'done', '重新挂回仍未消费')
+})
+
 test('D3 DOM 摘除后重新挂载不制造新完成周期', async () => {
   const h = await boot()
   const section = makeSection(h.doc, 'proj-a')

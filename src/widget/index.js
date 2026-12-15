@@ -148,6 +148,23 @@ function boot() {
   const nativeCompletions = new Map()
   /** 本轮同步里被原生 DOM 标记为 done 的会话（多表面共享）。 */
   let nativeDoneSessions = new Set()
+  /**
+   * 本轮同步里 DSH 画的是 error 的会话（0.3.0「已完成但失败、未读」）。
+   *
+   * 它是**展示证据**，不是任务级停止证据：不设置 stopCertain，也不建立完成身份。
+   * 但 blocked 通用降级规则要放它一马（withdrawn / rerunning 时才否定）。
+   */
+  let nativeErrorSessions = new Set()
+  /**
+   * 上一次在原生 DOM 里看到的完成点：sessionId → { kind, completionKey }。
+   *
+   * 0.3.0 的 done / error 点只在「完成且未读」时出现，用户读掉后宿主会把它
+   * 变回 idle。插件自己的完成生命周期是「查看 → 切走才消费」，两条路径可能
+   * 不同步（例如右键「标记已读」、或宿主自动确认已读）。这里只认一个非常
+   * 窄的转换：**曾见 done → 同一行明确变 idle**，此时说明宿主已经消费了这次
+   * 完成，插件跟着消费同一个 completionKey；行暂时卸载（读不到属性）不算。
+   */
+  const hostCompletionSeen = new Map()
 
   /**
    * blocked 提醒的已读生命周期表（按**本轮停止身份**记，不按会话）。
@@ -429,9 +446,21 @@ function boot() {
       stopCertain: view.blockedCertain === true,
     })
     let phase = merged.phase
+    // 本次真的在行里读到了 data-state="error" 才是宿主展示证据；不能沿用旧轮缓存。
+    const dshErrorEvidence = merged.source === 'dsh-error'
     // 宿主给了 blocked 但证据不足（旧宿主 / 旧缓存 / 缺字段）→ 降级为 idle，
     // 原因保留在 reason 里。绝不凭空生成另一种运行状态。
-    if (phase === 'blocked' && view.blockedCertain !== true) {
+    // 例外：0.3.0 的 data-state="error" 是宿主自己画出的「失败完成」，
+    // 它本身就是展示证据（source='dsh-error'），不是插件猜测的 blocked。
+    // 例外二：本轮 DSH 原生点明确是 error（view.nativeError）。即使插件自己那条
+    // blocked 没有事件流证据，宿主画出的失败完成也是直接展示证据。
+    // 但**宿主已经撤掉 error**（例如用户已读、新一轮 ongoing）时不能继续用
+    // 旧快照的 blocked 冒充——这一点靠 view.nativeError 与 DOM 同步否决。
+    // 此外，调用方没给行（折叠文件夹里的 activityOf）时，DOM 上没有这个 error 点，
+    // 不能拿上一轮残留的 nativeError 去救命——只有本次真的读到行才算证据。
+    const nativeErrorEvidence = view.nativeError === true && surface.host !== null && surface.host !== undefined
+    const dshEvidence = dshErrorEvidence || nativeErrorEvidence
+    if (phase === 'blocked' && view.blockedCertain !== true && !dshEvidence) {
       phase = 'idle'
       merged.source = blockedEvidenceSource(merged.source, known)
     }
@@ -568,8 +597,9 @@ function boot() {
       entry.stopTurnKey !== '' &&
       typeof entry.turnKey === 'string' &&
       entry.stopTurnKey === entry.turnKey
-    // 原生 done 由 DOM 适配层单独读，这里先占位（多表面时取「任一表面说过 done」）
+    // 原生 done / error 由 DOM 适配层单独读，这里先占位（多表面时取「任一表面说过」）
     const nativeDone = nativeDoneSessions.has(sessionId) === true
+    const nativeError = nativeErrorSessions.has(sessionId) === true
     const hostPhase = rawPhase
     const hostKeyRaw = known && typeof entry.completionKey === 'string' ? entry.completionKey : ''
     // 只有**这一轮真的完成**时，宿主给的 completionKey 才算完成身份。
@@ -607,6 +637,7 @@ function boot() {
       entry: known ? entry : null,
       completionKey: lifecycleKey,
       nativeDone,
+      nativeError,
       lifecycleKey,
       blockedCertain,
       stopKey,
@@ -928,11 +959,13 @@ function boot() {
 
     // 第一遍：收集原生状态，按会话汇总（多表面共享）
     nativeDoneSessions = new Set()
+    nativeErrorSessions = new Set()
     const nativeStateById = new Map()
     for (const surface of surfaces.sidebar) {
       const raw = dshRawStateOf(surface.host)
       if (raw === null) continue
       if (raw === 'done') nativeDoneSessions.add(surface.sessionId)
+      if (raw === 'error') nativeErrorSessions.add(surface.sessionId)
       if (nativeStateById.has(surface.sessionId) === false) nativeStateById.set(surface.sessionId, raw)
     }
 
@@ -968,6 +1001,31 @@ function boot() {
       noteNativeCompletion(surface.sessionId, nativeDone, hostActive || nativeActive, Date.now())
       const semantic = semanticOf(surface.sessionId)
       semantics.set(surface.sessionId, semantic)
+
+      // 宿主已读状态同步：只处理「上一轮明确看到 done/error，这一轮同一行
+      // 明确变成 idle」这一种转换。行被折叠/卸载时 nativeRaw 是 undefined，
+      // 不能当成已读；ongoing/warning 是新执行，也不消费旧完成。
+      const seenHostCompletion = hostCompletionSeen.get(surface.sessionId)
+      // 优先用视图这次的 completionKey：同一轮里兜底身份可能刚被绑成宿主
+      // 给的 key，用上一轮记下的旧 key 会消费不到真正在建的那条记录。
+      const seenKey = semantic.completionKey !== ''
+        ? semantic.completionKey
+        : seenHostCompletion !== undefined ? seenHostCompletion.completionKey : ''
+      if (nativeRaw === 'done' || nativeRaw === 'error') {
+        hostCompletionSeen.set(surface.sessionId, { kind: nativeRaw, completionKey: semantic.completionKey })
+      } else if (seenHostCompletion !== undefined) {
+        if (nativeRaw === 'idle') {
+          if (seenHostCompletion.kind === 'done' && seenKey !== '' && isConsumed(seenKey) !== true) {
+            const record = lifecycleOf(seenKey)
+            if (typeof record.viewedAt !== 'number') record.viewedAt = Date.now()
+            record.consumedAt = Date.now()
+          }
+          hostCompletionSeen.delete(surface.sessionId)
+        } else if (nativeRaw === 'ongoing' || nativeRaw === 'warning') {
+          // 宿主已经开始新一轮执行：旧完成点被新状态取代，不消费也不保留。
+          hostCompletionSeen.delete(surface.sessionId)
+        }
+      }
 
       // 完成生命周期：观测时刻只写一次；查看与消费在这里统一推进
       if (semantic.completionKey !== '') {

@@ -98,6 +98,13 @@
   var recent = { loaded: false, available: false, ids: [], at: 0 }
   var recentSet = new Set()
   /**
+   * 置顶会话 id 集合（0.3.0 workspaceRegistry.pinnedSessionIds）。
+   *
+   * 置顶行在宿主侧栏里始终排在顶部；「最近 N 个」按 updatedAt 截断时
+   * 完全可能把它们截掉。recentHit 先认这一组，保证旧但置顶的会话不被藏。
+   */
+  var recentPinned = new Set()
+  /**
    * workspaceId → 该文件夹**自己**最近的那个会话 id。
    *
    * 「显示最近活跃的项目与会话」要的是「每个文件夹各留一条」，不是全局最近
@@ -798,15 +805,23 @@
    */
   function refreshMemberRecent() {
     memberRecent.clear()
-    if (recentSet.size === 0) return
+    if (recentSet.size === 0 && recentPinned.size === 0) return
     var view = recentView()
     var perProject = effectiveMode() === MODE_RECENT_PROJECTS && recentLatest.size > 0
     memberSessions.forEach(function (sessionIds, workspaceId) {
       if (perProject && workspaceId !== '') {
         // 只留「最近活跃的 N 个项目」各自最近的那条：不在前 N 个项目里的
         // 文件夹一条不留（据此隐藏整个文件夹），命中的那个也不看全局集合。
+        // 例外：这个文件夹里有置顶会话时整体保留，由 recentHit 单独放行。
         var latest = view.projects.get(workspaceId)
-        memberRecent.set(workspaceId, latest !== undefined && sessionIds.indexOf(latest) !== -1)
+        var hasPinned = false
+        for (var p = 0; p < sessionIds.length; p += 1) {
+          if (recentPinned.has(sessionIds[p])) {
+            hasPinned = true
+            break
+          }
+        }
+        memberRecent.set(workspaceId, hasPinned || (latest !== undefined && sessionIds.indexOf(latest) !== -1))
         return
       }
       var hit = false
@@ -832,6 +847,8 @@
    */
   function recentHit(sessionId) {
     if (sessionId === '') return false
+    // 置顶行始终保留：不占最近 N 的名额，也不受「每个文件夹只留最近一条」限制。
+    if (recentPinned.has(sessionId)) return true
     if (effectiveMode() === MODE_RECENT_SESSIONS) return recentSet.has(sessionId)
     if (recentLatest.size === 0 && recentUngrouped.size === 0) return recentSet.has(sessionId)
     var owner = sessionOwner.get(sessionId)
@@ -854,6 +871,7 @@
         recent.available = false
         recent.ids = []
         recentSet = new Set()
+        recentPinned = new Set()
         recentLatest = new Map()
         recentProjectOrder = []
         recentUngrouped = new Set()
@@ -889,10 +907,18 @@
       for (var u = 0; u < rawUngrouped.length; u += 1) {
         if (typeof rawUngrouped[u] === 'string' && rawUngrouped[u] !== '') ungrouped.add(rawUngrouped[u])
       }
+      // 置顶 id 独立于最近 N 条：服务端可能给一个早于 sessions 截断线的 id。
+      var pinned = new Set()
+      var rawPinned = Array.isArray(body.pinned) ? body.pinned : []
+      for (var q = 0; q < rawPinned.length; q += 1) {
+        if (typeof rawPinned[q] === 'string' && rawPinned[q] !== '') pinned.add(rawPinned[q])
+      }
       recent.loaded = true
       recent.available = body.available === true
       recent.ids = ids
-      recentSet = new Set(ids)
+      recentPinned = pinned
+      // 旧服务端不返回 pinned；空集合时行为与以前完全一致。
+      recentSet = new Set(ids.concat(Array.from(pinned)))
       recentLatest = latest
       // Object key 顺序 = 各项目最近会话时间降序，直接当项目排序用。
       recentProjectOrder = Array.from(latest.keys())
@@ -1026,9 +1052,10 @@
     if (groupKey !== '') {
       // 分组 key 与名册里的 workspaceId 对不上（嵌套分组会拼路径键）时归属
       // 未知，不能据此断定「没有命中」：最近列表非空就展开，让 CSS 去筛。
-      return !memberSessions.has(groupKey) && recentSet.size > 0
+      return !memberSessions.has(groupKey) && (recentSet.size > 0 || recentPinned.size > 0)
     }
-    // 未分组：前 N 条里有命中就展开。
+    // 未分组：前 N 条里有命中就展开；有置顶会话时也要展开，交给 CSS 放行。
+    if (recentPinned.size > 0) return true
     if (recentView().ungrouped.length > 0) return true
     if (!ungroupedKnown && recentSet.size > 0) return true
     return false

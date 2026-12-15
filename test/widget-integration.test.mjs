@@ -311,7 +311,7 @@ function makeRow(doc, sectionEl, sessionId, selected) {
   group.setAttribute('role', 'group')
   group.appendChild(wrap)
   sectionEl.appendChild(group)
-  return { row, slot, wrap }
+  return { row, slot, wrap, dot }
 }
 
 /** 造一个项目分区。 */
@@ -1767,6 +1767,47 @@ test('左键按所选模式生效：recent 模式只留最近 N 个会话与它�
   h.api.stop()
 })
 
+test('recent 模式：置顶会话即使落在最近 N 条之外也始终保留', async () => {
+  const h = await bootChrome({ chrome: true })
+  const a = makeFolderSection(h.doc, 'proj-a')
+  const pinned = makeRow(h.doc, a.section, 's-old', false)
+  const latest = makeRow(h.doc, a.section, 's-new', false)
+  h.setState(sessionsBody(['s-old', 's-new'].map((id) => phaseRow(id, 'idle'))))
+  h.setWorkspaces({
+    ok: true,
+    available: true,
+    workspaces: ['proj-a'],
+    members: [{ workspaceId: 'proj-a', sessionIds: ['s-old', 's-new'], known: true }],
+    membersReady: true,
+  })
+  // 最近 N 条只截到 s-new；s-old 更旧但在宿主侧栏里置顶。
+  h.setRecent({
+    ok: true,
+    available: true,
+    sessions: [{ id: 's-new' }],
+    latest: { 'proj-a': 's-new' },
+    ungrouped: [],
+    pinned: ['s-old'],
+  })
+  await h.tick(1600)
+  await h.tick(1600)
+
+  h.window.__dsgbChromeTest.setMode('recent-with-projects')
+  await h.settle()
+  headerButtonOf(h).fire('click')
+  await h.settle()
+  assert.equal(pinned.row.getAttribute('data-dsgb-recent'), 'true', '置顶会话不受「每个文件夹只留最近一条」限制')
+  assert.equal(latest.row.getAttribute('data-dsgb-recent'), 'true', '该文件夹自己的最近一条也保留')
+  assert.equal(a.section.getAttribute('data-dsgb-recent-empty'), null)
+
+  // 全局最近 N 模式同样不能把置顶行藏掉（recentSet 并上 pinned）。
+  h.window.__dsgbChromeTest.setMode('recent-sessions')
+  await h.settle()
+  assert.equal(pinned.row.getAttribute('data-dsgb-recent'), 'true')
+  assert.equal(latest.row.getAttribute('data-dsgb-recent'), 'true')
+  h.api.stop()
+})
+
 test('recent 模式：没有最近会话的项目被标记为空，未分组归属未知时保持可见', async () => {
   const h = await bootChrome({ chrome: true })
   const a = makeFolderSection(h.doc, 'proj-a')
@@ -2290,3 +2331,62 @@ test('卸载：摘掉模式属性、菜单与按钮，不留插件痕迹', async
   assert.equal(h.doc.querySelector('[data-dsgb-workspace-chrome="style"]'), null, '样式也要撤掉')
 })
 
+
+
+// ── 0.3.0 原生 error 点（失败完成）────────────────────────────────────────
+
+test('0.3.0 原生 error：插件无事件流时显示 blocked 感叹号，且不建立完成庆祝', async () => {
+  const h = await boot()
+  const section = makeSection(h.doc, 'proj-a')
+  const made = makeRow(h.doc, section, 's1', false)
+  made.dot.setAttribute('data-state', 'error')
+  h.setState(sessionsBody([]))
+  await h.tick(600)
+
+  const bot = botOf(made.slot)
+  assert.notEqual(bot, null)
+  assert.equal(bot.getAttribute('data-dsgb-phase'), 'blocked', 'error 是失败完成，显示 blocked 而不是 idle/done')
+  assert.equal(bot.getAttribute('data-dsgb-motion'), 'bang')
+  assert.equal(bot.getAttribute('data-dsgb-figure'), 'exclamation')
+  assert.equal(bot.getAttribute('data-dsgb-tone'), 'active', '未读失败提醒算活跃')
+  assert.equal(bot.getAttribute('data-dsgb-completion'), null, '失败完成不建立完成身份')
+
+  // 宿主没读掉之前一直保留；这不是一闪而过的动画。
+  await h.tick(4000)
+  assert.equal(botOf(made.slot).getAttribute('data-dsgb-phase'), 'blocked')
+  h.api.stop()
+})
+
+test('0.3.0 原生 error 压过插件快照里的 done：失败不能庆祝', async () => {
+  const h = await boot()
+  const section = makeSection(h.doc, 'proj-a')
+  const made = makeRow(h.doc, section, 's1', false)
+  made.dot.setAttribute('data-state', 'error')
+  // 模拟插件事件流漏了失败终态、仍保留上一轮 done 的极端情况。
+  h.setState(sessionsBody([doneRow('s1', 's1#1', h.now)]))
+  await h.tick(600)
+
+  const bot = botOf(made.slot)
+  assert.equal(bot.getAttribute('data-dsgb-phase'), 'blocked')
+  assert.notEqual(bot.getAttribute('data-dsgb-motion'), 'orbit', '失败完成绝不能走 celebrate')
+  h.api.stop()
+})
+
+test('原生 error 可支撑无 stopCertain 的 blocked 快照，error 撤掉后不残留', async () => {
+  const h = await boot()
+  const section = makeSection(h.doc, 'proj-a')
+  const made = makeRow(h.doc, section, 's1', false)
+  made.dot.setAttribute('data-state', 'error')
+  h.setState(
+    sessionsBody([
+      { id: 's1', phase: 'blocked', reason: 'error:QUOTA', detail: 'QUOTA', stopCertain: false, turnKey: 's1#1' },
+    ]),
+  )
+  await h.tick(600)
+  assert.equal(botOf(made.slot).getAttribute('data-dsgb-phase'), 'blocked', '宿主正在画 error，可以作为展示证据')
+
+  // 用户读掉 / 新一轮开始：宿主撤掉 error。旧快照里的 blocked 不能继续假装有证据。
+  made.dot.setAttribute('data-state', 'idle')
+  await h.tick(600)
+  assert.equal(botOf(made.slot).getAttribute('data-dsgb-phase'), 'idle')
+})
